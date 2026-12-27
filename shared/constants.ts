@@ -1,0 +1,10 @@
+export const APP_NAME = 'DirectMeet';
+export const PROTOCOL_SCHEME = 'directmeet';
+export const DEFAULT_SIGNALING_PORT = 47821;
+export const ROOM_CODE_LENGTH = 6;
+export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const MAX_DISPLAY_NAME_LENGTH = 32;
+export const MAX_CHAT_LENGTH = 2000;
+export const MAX_PARTICIPANTS = 12;
+export const CERT_COMMON_NAME = 'DirectMeet Session';
+export const PUBLIC_IP_TIMEOUT_MS = 4000;

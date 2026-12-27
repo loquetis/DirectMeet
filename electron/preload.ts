@@ -1,0 +1,27 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { ClientMessage } from '../shared/protocol';
+import type { DirectMeetApi, JoinRequestDto, MainToRendererEvent } from '../shared/ipc';
+
+const api: DirectMeetApi = {
+  platform: process.platform,
+  hostStart: (displayName: string) => ipcRenderer.invoke('host:start', displayName),
+  hostStop: () => ipcRenderer.invoke('host:stop'),
+  joinConnect: (request: JoinRequestDto) => ipcRenderer.invoke('join:connect', request),
+  send: (message: ClientMessage) => ipcRenderer.invoke('signaling:send', message),
+  disconnect: () => ipcRenderer.invoke('signaling:disconnect'),
+  getDesktopSources: () => ipcRenderer.invoke('desktop:sources'),
+  getNetworkInfo: () => ipcRenderer.invoke('host:network'),
+  copyText: (text: string) => ipcRenderer.invoke('clipboard:write', text),
+  openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  onEvent: (listener: (event: MainToRendererEvent) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: MainToRendererEvent) => {
+      listener(payload);
+    };
+    ipcRenderer.on('directmeet:event', wrapped);
+    return () => {
+      ipcRenderer.removeListener('directmeet:event', wrapped);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('directmeet', api);

@@ -1,0 +1,48 @@
+{
+  "name": "directmeet",
+  "version": "1.0.0",
+  "description": "Self-hosted peer-to-peer video meetings, screen sharing, and chat for Windows and macOS. No cloud server required.",
+  "author": "DirectMeet",
+  "license": "MIT",
+  "main": "dist-electron/main.cjs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit && vite build && node scripts/build-electron.mjs",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dist": "npm run build && electron-builder --config electron-builder.yml",
+    "dist:win": "npm run build && electron-builder --config electron-builder.yml --win nsis portable",
+    "dist:mac": "npm run build && electron-builder --config electron-builder.yml --mac dmg zip",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "dependencies": {
+    "nat-api": "0.3.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "selfsigned": "2.4.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/selfsigned": "^2.0.4",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.1"
+  }
+}

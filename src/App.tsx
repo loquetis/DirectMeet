@@ -1,0 +1,893 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_SIGNALING_PORT } from '../shared/constants';
+import { formatFingerprint } from '../shared/fingerprint';
+import type { DesktopSourceDto, HostNetworkDto } from '../shared/ipc';
+import { parseInviteUri, tryParseInviteUri } from '../shared/invite';
+import type { ChatPayload, ParticipantInfo, PendingGuest, ServerMessage } from '../shared/protocol';
+import { ChatPanel } from './components/ChatPanel';
+import { InvitePopover } from './components/InvitePopover';
+import { ParticipantsPanel } from './components/ParticipantsPanel';
+import { ScreenSharePicker } from './components/ScreenSharePicker';
+import { VideoTile } from './components/VideoTile';
+import { ActiveSpeakerMonitor } from './media/activeSpeaker';
+import { listDevices, openLocalMedia, openScreenShare, stopStream, type DeviceLists } from './media/devices';
+import { MeshManager, type RemotePeerMedia } from './webrtc/mesh';
+
+type Screen = 'home' | 'prejoin' | 'waiting' | 'meeting' | 'ended';
+type Intent = 'host' | 'join';
+type LayoutMode = 'grid' | 'spotlight';
+
+interface JoinDraft {
+  invite: string;
+  host: string;
+  port: string;
+  roomCode: string;
+  fingerprint: string;
+}
+
+const NAME_KEY = 'directmeet.displayName';
+
+function playLobbyChime(): void {
+  const context = new AudioContext();
+  const oscillator = context.createOscillator();
+  const gain = context.createGain();
+  oscillator.frequency.value = 880;
+  gain.gain.value = 0.05;
+  oscillator.connect(gain);
+  gain.connect(context.destination);
+  oscillator.start();
+  oscillator.stop(context.currentTime + 0.18);
+  oscillator.onended = () => void context.close();
+}
+
+export default function App() {
+  const api = window.directmeet;
+  const [screen, setScreen] = useState<Screen>('home');
+  const [intent, setIntent] = useState<Intent>('host');
+  const [displayName, setDisplayName] = useState(() => localStorage.getItem(NAME_KEY) || '');
+  const [joinDraft, setJoinDraft] = useState<JoinDraft>({
+    invite: '',
+    host: '',
+    port: String(DEFAULT_SIGNALING_PORT),
+    roomCode: '',
+    fingerprint: '',
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState('Ready');
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [videoEnabled, setVideoEnabled] = useState(true);
+  const [devices, setDevices] = useState<DeviceLists>({ cameras: [], microphones: [], speakers: [] });
+  const [audioDeviceId, setAudioDeviceId] = useState('');
+  const [videoDeviceId, setVideoDeviceId] = useState('');
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [self, setSelf] = useState<ParticipantInfo | null>(null);
+  const [participants, setParticipants] = useState<ParticipantInfo[]>([]);
+  const [pending, setPending] = useState<PendingGuest[]>([]);
+  const [locked, setLocked] = useState(false);
+  const [chat, setChat] = useState<ChatPayload[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [peopleOpen, setPeopleOpen] = useState(true);
+  const [unread, setUnread] = useState(0);
+  const [layout, setLayout] = useState<LayoutMode>('grid');
+  const [network, setNetwork] = useState<HostNetworkDto | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [remoteMedia, setRemoteMedia] = useState<Record<string, RemotePeerMedia>>({});
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [pickerSources, setPickerSources] = useState<DesktopSourceDto[] | null>(null);
+  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
+  const [endedReason, setEndedReason] = useState('The meeting has ended.');
+  const [copied, setCopied] = useState(false);
+
+  const meshRef = useRef<MeshManager | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const speakerRef = useRef<ActiveSpeakerMonitor | null>(null);
+  const selfIdRef = useRef('');
+  const chatOpenRef = useRef(false);
+  const pendingCountRef = useRef(0);
+
+  chatOpenRef.current = chatOpen;
+
+  const isHost = self?.role === 'host';
+  const sharingParticipant = participants.find((person) => person.screenSharing) ?? null;
+
+  const persistName = (name: string) => {
+    setDisplayName(name);
+    localStorage.setItem(NAME_KEY, name);
+  };
+
+  const copyText = async (text: string) => {
+    await api.copyText(text);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      setDevices(await listDevices());
+    } catch {
+      // Device labels may be empty until permission is granted.
+    }
+  }, []);
+
+  const startPreview = useCallback(async () => {
+    stopStream(localStreamRef.current);
+    try {
+      const stream = await openLocalMedia({
+        audioDeviceId: audioDeviceId || undefined,
+        videoDeviceId: videoDeviceId || undefined,
+        audioEnabled,
+        videoEnabled,
+      });
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      await refreshDevices();
+    } catch (error) {
+      localStreamRef.current = null;
+      setLocalStream(null);
+      setAudioEnabled(false);
+      setVideoEnabled(false);
+      throw error;
+    }
+  }, [audioDeviceId, audioEnabled, refreshDevices, videoDeviceId, videoEnabled]);
+
+  const sendMediaState = useCallback(
+    async (next?: { audio?: boolean; video?: boolean; screen?: boolean }) => {
+      await api.send({
+        type: 'media-state',
+        audioEnabled: next?.audio ?? audioEnabled,
+        videoEnabled: next?.video ?? videoEnabled,
+        screenSharing: next?.screen ?? Boolean(screenStreamRef.current),
+      });
+    },
+    [api, audioEnabled, videoEnabled],
+  );
+
+  const cleanupMeeting = useCallback(async () => {
+    meshRef.current?.closeAll();
+    meshRef.current = null;
+    speakerRef.current?.stop();
+    speakerRef.current = null;
+    stopStream(screenStreamRef.current);
+    screenStreamRef.current = null;
+    setScreenStream(null);
+    stopStream(localStreamRef.current);
+    localStreamRef.current = null;
+    setLocalStream(null);
+    setRemoteMedia({});
+    setParticipants([]);
+    setPending([]);
+    setChat([]);
+    setSelf(null);
+    setNetwork(null);
+    setInviteOpen(false);
+    setPickerSources(null);
+    setUnread(0);
+    try {
+      await api.disconnect();
+    } catch {
+      // Ignore disconnect races.
+    }
+  }, [api]);
+
+  const ensureMesh = useCallback(() => {
+    if (meshRef.current) return meshRef.current;
+    const mesh = new MeshManager({
+      sendSignal: (to, data) => {
+        void api.send({ type: 'signal', to, data });
+      },
+      onRemoteMedia: (media) => {
+        setRemoteMedia((current) => ({ ...current, [media.participantId]: media }));
+        speakerRef.current?.watch(media.participantId, media.cameraStream);
+      },
+      onPeerClosed: (participantId) => {
+        speakerRef.current?.unwatch(participantId);
+        setRemoteMedia((current) => {
+          const next = { ...current };
+          delete next[participantId];
+          return next;
+        });
+      },
+    });
+    meshRef.current = mesh;
+    speakerRef.current = new ActiveSpeakerMonitor(setActiveSpeaker);
+    return mesh;
+  }, [api]);
+
+  const applyLocalTracksToMesh = useCallback(() => {
+    const stream = localStreamRef.current;
+    meshRef.current?.setLocalTracks(stream?.getAudioTracks()[0] ?? null, stream?.getVideoTracks()[0] ?? null);
+  }, []);
+
+  const handleServerMessage = useCallback(
+    async (message: ServerMessage) => {
+      switch (message.type) {
+        case 'hello':
+          break;
+        case 'lobby-waiting':
+          setStatus(`Waiting for ${message.hostName} to admit you`);
+          setScreen('waiting');
+          break;
+        case 'lobby-update':
+          if (message.pending.length > pendingCountRef.current) {
+            playLobbyChime();
+            setPeopleOpen(true);
+          }
+          pendingCountRef.current = message.pending.length;
+          setPending(message.pending);
+          setLocked(message.locked);
+          break;
+        case 'denied':
+          setEndedReason(message.reason);
+          setScreen('ended');
+          await cleanupMeeting();
+          break;
+        case 'admitted': {
+          selfIdRef.current = message.self.id;
+          setSelf(message.self);
+          setParticipants(message.participants);
+          setLocked(message.locked);
+          setScreen('meeting');
+          setStatus('Connected');
+          const mesh = ensureMesh();
+          mesh.setSelfId(message.self.id);
+          applyLocalTracksToMesh();
+          if (localStreamRef.current) {
+            speakerRef.current?.watch(message.self.id, localStreamRef.current);
+          }
+          for (const person of message.participants) {
+            if (person.id !== message.self.id) {
+              await mesh.connectToParticipant(person, false);
+            }
+          }
+          await sendMediaState();
+          break;
+        }
+        case 'participant-joined': {
+          setParticipants((current) =>
+            current.some((person) => person.id === message.participant.id)
+              ? current
+              : [...current, message.participant],
+          );
+          const mesh = ensureMesh();
+          await mesh.connectToParticipant(message.participant, true);
+          break;
+        }
+        case 'participant-left':
+          setParticipants((current) => current.filter((person) => person.id !== message.participantId));
+          meshRef.current?.closePeer(message.participantId);
+          break;
+        case 'kicked':
+          setEndedReason(message.reason);
+          setScreen('ended');
+          await cleanupMeeting();
+          break;
+        case 'room-lock':
+          setLocked(message.locked);
+          break;
+        case 'signal':
+          await meshRef.current?.handleSignal(message.from, message.data);
+          break;
+        case 'chat':
+          setChat((current) => [...current, message.message]);
+          if (!chatOpenRef.current && message.message.from !== selfIdRef.current) {
+            setUnread((count) => count + 1);
+          }
+          break;
+        case 'media-state':
+          setParticipants((current) =>
+            current.map((person) =>
+              person.id === message.participantId
+                ? {
+                    ...person,
+                    audioEnabled: message.audioEnabled,
+                    videoEnabled: message.videoEnabled,
+                    screenSharing: message.screenSharing,
+                  }
+                : person,
+            ),
+          );
+          break;
+        case 'host-ended':
+          setEndedReason(message.reason);
+          setScreen('ended');
+          await cleanupMeeting();
+          break;
+        case 'error':
+          setError(message.message);
+          setStatus(message.message);
+          break;
+        default:
+          break;
+      }
+    },
+    [applyLocalTracksToMesh, cleanupMeeting, ensureMesh, sendMediaState],
+  );
+
+  useEffect(() => {
+    const unsubscribe = api.onEvent((event) => {
+      if (event.type === 'signaling') {
+        void handleServerMessage(event.message);
+      } else if (event.type === 'signaling-closed') {
+        if (screen === 'meeting' || screen === 'waiting') {
+          setEndedReason(event.reason);
+          setScreen('ended');
+          void cleanupMeeting();
+        }
+      } else if (event.type === 'host-network') {
+        setNetwork(event.network);
+      } else if (event.type === 'protocol-invite') {
+        const parsed = tryParseInviteUri(event.invite);
+        setIntent('join');
+        setScreen('home');
+        setJoinDraft((current) => ({
+          ...current,
+          invite: event.invite,
+          host: parsed?.host ?? current.host,
+          port: parsed ? String(parsed.port) : current.port,
+          roomCode: parsed?.roomCode ?? current.roomCode,
+          fingerprint: parsed?.fingerprint ?? current.fingerprint,
+        }));
+      } else if (event.type === 'permission-error') {
+        setError(event.message);
+      }
+    });
+    return unsubscribe;
+  }, [api, cleanupMeeting, handleServerMessage, screen]);
+
+  useEffect(() => {
+    localStreamRef.current?.getAudioTracks().forEach((track) => {
+      track.enabled = audioEnabled;
+    });
+    localStreamRef.current?.getVideoTracks().forEach((track) => {
+      track.enabled = videoEnabled;
+    });
+  }, [audioEnabled, videoEnabled, localStream]);
+
+  const goPrejoin = async (nextIntent: Intent) => {
+    setError(null);
+    if (!displayName.trim()) {
+      setError('Enter a display name to continue.');
+      return;
+    }
+    persistName(displayName.trim());
+    if (nextIntent === 'join') {
+      try {
+        if (joinDraft.invite.trim()) {
+          const parsed = parseInviteUri(joinDraft.invite);
+          setJoinDraft((current) => ({
+            ...current,
+            host: parsed.host,
+            port: String(parsed.port),
+            roomCode: parsed.roomCode,
+            fingerprint: parsed.fingerprint,
+          }));
+        } else if (!joinDraft.host || !joinDraft.roomCode || !joinDraft.fingerprint) {
+          setError('Paste an invite or fill in IP, port, room code, and fingerprint.');
+          return;
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Invalid invite');
+        return;
+      }
+    }
+    setIntent(nextIntent);
+    setScreen('prejoin');
+    try {
+      await startPreview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start camera preview');
+    }
+  };
+
+  const enterMeeting = async () => {
+    setError(null);
+    setStatus(intent === 'host' ? 'Starting meeting…' : 'Connecting to host…');
+    try {
+      if (!localStreamRef.current) {
+        try {
+          await startPreview();
+        } catch (mediaError) {
+          setError(
+            mediaError instanceof Error
+              ? mediaError.message
+              : 'Continuing without camera or microphone.',
+          );
+        }
+      }
+      if (intent === 'host') {
+        const started = await api.hostStart(displayName.trim());
+        setNetwork(started.network);
+        setPeopleOpen(true);
+      } else {
+        const parsed = joinDraft.invite.trim() ? parseInviteUri(joinDraft.invite) : null;
+        await api.joinConnect({
+          host: parsed?.host ?? joinDraft.host.trim(),
+          port: Number(parsed?.port ?? joinDraft.port),
+          roomCode: parsed?.roomCode ?? joinDraft.roomCode,
+          fingerprint: parsed?.fingerprint ?? joinDraft.fingerprint,
+          displayName: displayName.trim(),
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not enter the meeting');
+      setStatus('Ready');
+    }
+  };
+
+  const leaveMeeting = async () => {
+    if (isHost) {
+      await api.hostStop();
+    } else {
+      try {
+        await api.send({ type: 'leave' });
+      } catch {
+        // Socket may already be closed.
+      }
+    }
+    await cleanupMeeting();
+    setScreen('home');
+    setStatus('Ready');
+  };
+
+  const toggleAudio = async () => {
+    const next = !audioEnabled;
+    setAudioEnabled(next);
+    if (screen === 'meeting') {
+      await sendMediaState({ audio: next });
+    }
+  };
+
+  const toggleVideo = async () => {
+    const next = !videoEnabled;
+    setVideoEnabled(next);
+    if (screen === 'meeting') {
+      await sendMediaState({ video: next });
+    }
+  };
+
+  const changeDevice = async (kind: 'audio' | 'video', deviceId: string) => {
+    if (kind === 'audio') setAudioDeviceId(deviceId);
+    else setVideoDeviceId(deviceId);
+    const stream = await openLocalMedia({
+      audioDeviceId: kind === 'audio' ? deviceId : audioDeviceId || undefined,
+      videoDeviceId: kind === 'video' ? deviceId : videoDeviceId || undefined,
+      audioEnabled,
+      videoEnabled,
+    });
+    stopStream(localStreamRef.current);
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    applyLocalTracksToMesh();
+  };
+
+  const startShare = async () => {
+    try {
+      const sources = await api.getDesktopSources();
+      setPickerSources(sources);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not list screens and windows');
+    }
+  };
+
+  const pickShareSource = async (source: DesktopSourceDto) => {
+    setPickerSources(null);
+    try {
+      const stream = await openScreenShare(source.id);
+      stopStream(screenStreamRef.current);
+      screenStreamRef.current = stream;
+      setScreenStream(stream);
+      const track = stream.getVideoTracks()[0] ?? null;
+      track?.addEventListener('ended', () => {
+        void stopShare();
+      });
+      await meshRef.current?.setScreenTrack(track);
+      setLayout('spotlight');
+      setParticipants((current) =>
+        current.map((person) => (person.id === selfIdRef.current ? { ...person, screenSharing: true } : person)),
+      );
+      await sendMediaState({ screen: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Screen sharing failed');
+    }
+  };
+
+  const stopShare = async () => {
+    stopStream(screenStreamRef.current);
+    screenStreamRef.current = null;
+    setScreenStream(null);
+    await meshRef.current?.setScreenTrack(null);
+    setParticipants((current) =>
+      current.map((person) => (person.id === selfIdRef.current ? { ...person, screenSharing: false } : person)),
+    );
+    await sendMediaState({ screen: false });
+  };
+
+  const spotlightShare = useMemo(() => {
+    if (screenStream) {
+      return { name: `${displayName} (your screen)`, stream: screenStream, local: true };
+    }
+    if (sharingParticipant && sharingParticipant.id !== self?.id) {
+      return {
+        name: `${sharingParticipant.displayName}'s screen`,
+        stream: remoteMedia[sharingParticipant.id]?.screenStream ?? null,
+        local: false,
+      };
+    }
+    return null;
+  }, [displayName, remoteMedia, screenStream, self?.id, sharingParticipant]);
+
+  if (!api) {
+    return (
+      <div className="home">
+        <div className="home-card">
+          <h1>DirectMeet</h1>
+          <p>This application must be launched as the DirectMeet desktop app.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      {screen === 'home' && (
+        <div className="home">
+          <div className="home-card">
+            <div className="brand">
+              <div className="brand-mark">DM</div>
+              <div>
+                <h1>DirectMeet</h1>
+                <div className="muted">Self-hosted meetings. No cloud server.</div>
+              </div>
+            </div>
+            <p className="lede">
+              Host a private meeting on this computer, or join someone directly with an IP invite. Audio, video, screen
+              share, and chat stay peer-to-peer.
+            </p>
+            {error && <div className="error-banner">{error}</div>}
+            <div className="field">
+              <label>Display name</label>
+              <input value={displayName} onChange={(event) => persistName(event.target.value)} maxLength={32} />
+            </div>
+            <div className="home-grid">
+              <section className="panel">
+                <h2>Host a meeting</h2>
+                <p>Starts an encrypted signaling server on this machine and creates a waiting room.</p>
+                <button className="btn btn-primary btn-block" onClick={() => void goPrejoin('host')}>
+                  Host Meeting
+                </button>
+              </section>
+              <section className="panel">
+                <h2>Join a meeting</h2>
+                <p>Paste a DirectMeet invite, or enter the host IP, port, room code, and fingerprint.</p>
+                <div className="field">
+                  <label>Invite link</label>
+                  <input
+                    value={joinDraft.invite}
+                    onChange={(event) => setJoinDraft({ ...joinDraft, invite: event.target.value })}
+                    placeholder="directmeet://203.0.113.10:47821/AB2CD3?fp=…"
+                  />
+                </div>
+                <div className="row">
+                  <div className="field">
+                    <label>Host IP</label>
+                    <input
+                      value={joinDraft.host}
+                      onChange={(event) => setJoinDraft({ ...joinDraft, host: event.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Port</label>
+                    <input
+                      value={joinDraft.port}
+                      onChange={(event) => setJoinDraft({ ...joinDraft, port: event.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Room code</label>
+                  <input
+                    value={joinDraft.roomCode}
+                    onChange={(event) => setJoinDraft({ ...joinDraft, roomCode: event.target.value.toUpperCase() })}
+                  />
+                </div>
+                <div className="field">
+                  <label>Certificate fingerprint</label>
+                  <input
+                    value={joinDraft.fingerprint}
+                    onChange={(event) => setJoinDraft({ ...joinDraft, fingerprint: event.target.value })}
+                  />
+                </div>
+                <button className="btn btn-primary btn-block" onClick={() => void goPrejoin('join')}>
+                  Join Meeting
+                </button>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {screen === 'prejoin' && (
+        <div className="prejoin">
+          <div className="prejoin-card">
+            <h2>{intent === 'host' ? 'Ready to host' : 'Ready to join'}</h2>
+            <p className="muted">Check your camera and microphone before entering.</p>
+            {error && <div className="error-banner">{error}</div>}
+            <div className="preview-wrap">
+              <video
+                autoPlay
+                muted
+                playsInline
+                ref={(node) => {
+                  if (node) node.srcObject = localStream;
+                }}
+              />
+              {!videoEnabled && <div className="preview-fallback">Camera is off</div>}
+            </div>
+            <div className="device-grid">
+              <div>
+                <label>Microphone</label>
+                <select value={audioDeviceId} onChange={(event) => void changeDevice('audio', event.target.value)}>
+                  <option value="">Default microphone</option>
+                  {devices.microphones.map((device) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label || 'Microphone'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label>Camera</label>
+                <select value={videoDeviceId} onChange={(event) => void changeDevice('video', event.target.value)}>
+                  <option value="">Default camera</option>
+                  {devices.cameras.map((device) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label || 'Camera'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="prejoin-actions">
+              <button className="btn" onClick={() => void toggleAudio()}>
+                {audioEnabled ? 'Mute mic' : 'Unmute mic'}
+              </button>
+              <button className="btn" onClick={() => void toggleVideo()}>
+                {videoEnabled ? 'Turn camera off' : 'Turn camera on'}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  stopStream(localStreamRef.current);
+                  localStreamRef.current = null;
+                  setLocalStream(null);
+                  setError(null);
+                  setScreen('home');
+                }}
+              >
+                Back
+              </button>
+              <button className="btn btn-primary" onClick={() => void enterMeeting()}>
+                {intent === 'host' ? 'Start meeting' : 'Ask to join'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {screen === 'waiting' && (
+        <div className="wait-screen">
+          <div className="wait-card">
+            <h2>Waiting room</h2>
+            <p className="muted">{status}</p>
+            <div className="preview-wrap">
+              <video
+                autoPlay
+                muted
+                playsInline
+                ref={(node) => {
+                  if (node) node.srcObject = localStream;
+                }}
+              />
+            </div>
+            <div className="wait-actions">
+              <button className="btn btn-danger" onClick={() => void leaveMeeting()}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {screen === 'meeting' && (
+        <div className="meeting">
+          <header className="meeting-top">
+            <div>
+              <strong>DirectMeet</strong>
+              <div className="meeting-meta">
+                <span>{status}</span>
+                {network && <span>Room {network.roomCode}</span>}
+                {locked && <span className="badge warn">Locked</span>}
+                {pending.length > 0 && <span className="badge warn">{pending.length} waiting</span>}
+                {sharingParticipant && (
+                  <span className="badge ok">{sharingParticipant.displayName} is sharing</span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, position: 'relative' }}>
+              {copied && <span className="badge ok">Copied</span>}
+              {isHost && network && (
+                <button className="btn" onClick={() => setInviteOpen((open) => !open)}>
+                  Invite
+                </button>
+              )}
+              <button className="btn" onClick={() => setLayout(layout === 'grid' ? 'spotlight' : 'grid')}>
+                {layout === 'grid' ? 'Spotlight' : 'Grid'}
+              </button>
+            </div>
+            {inviteOpen && network && (
+              <InvitePopover network={network} onCopy={(text) => void copyText(text)} onClose={() => setInviteOpen(false)} />
+            )}
+          </header>
+          <div className="meeting-body">
+            <div className="stage">
+              {error && <div className="error-banner">{error}</div>}
+              {(layout === 'spotlight' || spotlightShare) && spotlightShare && (
+                <VideoTile
+                  spotlight
+                  name={spotlightShare.name}
+                  stream={spotlightShare.stream}
+                  muted={spotlightShare.local}
+                  videoEnabled
+                  sharing
+                />
+              )}
+              {layout === 'spotlight' && !spotlightShare && (
+                <VideoTile
+                  spotlight
+                  name={
+                    participants.find((person) => person.id === activeSpeaker)?.displayName ||
+                    self?.displayName ||
+                    'Speaker'
+                  }
+                  stream={
+                    activeSpeaker && activeSpeaker !== self?.id
+                      ? remoteMedia[activeSpeaker]?.cameraStream ?? null
+                      : localStream
+                  }
+                  muted={!activeSpeaker || activeSpeaker === self?.id}
+                  mirror={!activeSpeaker || activeSpeaker === self?.id}
+                  videoEnabled={
+                    activeSpeaker && activeSpeaker !== self?.id
+                      ? participants.find((person) => person.id === activeSpeaker)?.videoEnabled
+                      : videoEnabled
+                  }
+                />
+              )}
+              <div className={`grid ${layout === 'spotlight' || spotlightShare ? 'compact' : ''}`}>
+                <VideoTile
+                  name={`${displayName} (you)`}
+                  stream={localStream}
+                  muted
+                  mirror
+                  speaking={activeSpeaker === self?.id}
+                  sharing={Boolean(screenStream)}
+                  audioEnabled={audioEnabled}
+                  videoEnabled={videoEnabled}
+                />
+                {participants
+                  .filter((person) => person.id !== self?.id)
+                  .map((person) => (
+                    <VideoTile
+                      key={person.id}
+                      name={person.displayName}
+                      stream={remoteMedia[person.id]?.cameraStream ?? null}
+                      speaking={activeSpeaker === person.id}
+                      sharing={person.screenSharing}
+                      audioEnabled={person.audioEnabled}
+                      videoEnabled={person.videoEnabled}
+                    />
+                  ))}
+              </div>
+            </div>
+            {peopleOpen && (
+              <ParticipantsPanel
+                isHost={Boolean(isHost)}
+                locked={locked}
+                pending={pending}
+                participants={participants}
+                selfId={self?.id ?? ''}
+                onAllow={(guestId) => void api.send({ type: 'lobby-allow', guestId })}
+                onDeny={(guestId) => void api.send({ type: 'lobby-deny', guestId })}
+                onKick={(participantId) => void api.send({ type: 'kick', participantId })}
+                onToggleLock={() => void api.send({ type: 'lock-room', locked: !locked })}
+              />
+            )}
+            {chatOpen && (
+              <ChatPanel
+                messages={chat}
+                selfId={self?.id ?? ''}
+                onSend={(text) => void api.send({ type: 'chat', text })}
+                onCopy={(text) => void copyText(text)}
+                onOpenLink={(url) => void api.openExternal(url)}
+              />
+            )}
+          </div>
+          <footer className="control-bar">
+            <button className={`ctrl ${audioEnabled ? '' : 'off'}`} onClick={() => void toggleAudio()}>
+              {audioEnabled ? 'Mute' : 'Unmute'}
+            </button>
+            <button className={`ctrl ${videoEnabled ? '' : 'off'}`} onClick={() => void toggleVideo()}>
+              {videoEnabled ? 'Camera' : 'Camera off'}
+            </button>
+            <label className="ctrl">
+              Mic
+              <select value={audioDeviceId} onChange={(event) => void changeDevice('audio', event.target.value)}>
+                <option value="">Default</option>
+                {devices.microphones.map((device) => (
+                  <option key={device.deviceId} value={device.deviceId}>
+                    {device.label || 'Microphone'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ctrl">
+              Cam
+              <select value={videoDeviceId} onChange={(event) => void changeDevice('video', event.target.value)}>
+                <option value="">Default</option>
+                {devices.cameras.map((device) => (
+                  <option key={device.deviceId} value={device.deviceId}>
+                    {device.label || 'Camera'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className={`ctrl ${screenStream ? 'active' : ''}`} onClick={() => void (screenStream ? stopShare() : startShare())}>
+              {screenStream ? 'Stop share' : 'Share'}
+            </button>
+            <button className={`ctrl ${peopleOpen ? 'active' : ''}`} onClick={() => setPeopleOpen((open) => !open)}>
+              People
+            </button>
+            <div className="ctrl-wrap">
+              <button
+                className={`ctrl ${chatOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setChatOpen((open) => !open);
+                  setUnread(0);
+                }}
+              >
+                Chat
+              </button>
+              {unread > 0 && !chatOpen && <span className="unread">{unread}</span>}
+            </div>
+            <button className="ctrl leave" onClick={() => void leaveMeeting()}>
+              Leave
+            </button>
+          </footer>
+          {pickerSources && (
+            <ScreenSharePicker sources={pickerSources} onPick={(source) => void pickShareSource(source)} onClose={() => setPickerSources(null)} />
+          )}
+        </div>
+      )}
+
+      {screen === 'ended' && (
+        <div className="end-screen">
+          <div className="end-card">
+            <h2>Meeting ended</h2>
+            <p className="muted">{endedReason}</p>
+            {network && <p className="muted">Fingerprint {formatFingerprint(network.fingerprint)}</p>}
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setError(null);
+                setScreen('home');
+              }}
+            >
+              Back to home
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

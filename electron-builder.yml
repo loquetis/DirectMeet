@@ -1,0 +1,51 @@
+appId: app.directmeet.desktop
+productName: DirectMeet
+copyright: Copyright © DirectMeet
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - dist-electron/**
+  - build/icon.png
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/nat-api/**
+protocols:
+  - name: DirectMeet
+    schemes:
+      - directmeet
+mac:
+  category: public.app-category.social-networking
+  icon: build/icon.png
+  target:
+    - dmg
+    - zip
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSCameraUsageDescription: DirectMeet uses the camera so you can share video in meetings.
+    NSMicrophoneUsageDescription: DirectMeet uses the microphone so you can speak in meetings.
+    NSScreenCaptureUsageDescription: DirectMeet needs Screen Recording permission to share your screen or an application window.
+    NSAudioCaptureUsageDescription: DirectMeet may capture audio while you share your screen.
+    LSMinimumSystemVersion: "11.0"
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: DirectMeet-${version}-win-${arch}-setup.${ext}
+portable:
+  artifactName: DirectMeet-${version}-win-${arch}-portable.${ext}
+dmg:
+  artifactName: DirectMeet-${version}-mac-${arch}.${ext}
