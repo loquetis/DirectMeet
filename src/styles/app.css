@@ -330,7 +330,7 @@ textarea:focus {
   gap: 12px;
 }
 
-.spotlight {
+.share-stage {
   flex: 1;
   min-height: 280px;
   background: #05070b;
@@ -340,7 +340,7 @@ textarea:focus {
   border: 1px solid var(--line);
 }
 
-.spotlight video,
+.share-stage video,
 .tile video {
   width: 100%;
   height: 100%;
@@ -479,6 +479,17 @@ textarea:focus {
   gap: 8px;
   padding: 12px;
   border-top: 1px solid var(--line);
+}
+
+.chat-file {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sidebar.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
 }
 
 .control-bar {

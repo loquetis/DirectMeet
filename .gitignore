@@ -11,6 +11,7 @@ out/
 Thumbs.db
 coverage/
 .vite/
+public/mediapipe/wasm/
 *.tsbuildinfo
 .env
 .env.*

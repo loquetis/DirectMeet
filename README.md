@@ -6,8 +6,9 @@ DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and 
 
 - Dual mode: **Host a Meeting** or **Join a Meeting**
 - Full-mesh WebRTC audio, video, and screen sharing for 1:1 and small group calls
+- Local camera background blur (off, light, strong) with no cloud processing
 - Waiting room with host Allow / Deny, Kick, and Lock Room
-- In-meeting chat with unread badge
+- In-meeting chat with unread badge and file sharing
 - IP-based invites, LAN invites, and manual IP / port / room code / fingerprint fields
 - Session self-signed TLS certificate with SHA-256 fingerprint pinning over WSS
 - Public IP detection with provider fallbacks
@@ -97,7 +98,9 @@ The Vitest suite covers:
 - Invite URI generation and parsing
 - Self-signed certificate generation and fingerprint pinning
 - Public IP detection fallbacks with mocked providers
-- Embedded TLS/WSS signaling: start/stop, room codes, lobby allow/deny, kick, lock, SDP/ICE relay, and chat
+- Embedded TLS/WSS signaling: start/stop, room codes, lobby allow/deny, kick, lock, SDP/ICE relay, chat, and chunked file sharing
+- Invite parsing, including legacy `directmeet://` links
+- WebRTC join negotiation helpers, background-blur levels, and chat file validation
 
 ```bash
 npm test

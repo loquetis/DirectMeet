@@ -2,9 +2,14 @@ import { randomUUID } from 'node:crypto';
 import https from 'node:https';
 import { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { MAX_PARTICIPANTS } from '../../shared/constants';
+import {
+  CHAT_FILE_CHUNK_BYTES,
+  MAX_CHAT_FILE_HISTORY_BYTES,
+  MAX_PARTICIPANTS,
+} from '../../shared/constants';
 import { isValidRoomCode, normalizeRoomCode } from '../../shared/invite';
 import type {
+  ChatFileInfo,
   ChatPayload,
   ClientMessage,
   ParticipantInfo,
@@ -13,7 +18,16 @@ import type {
   ServerMessage,
   SignalData,
 } from '../../shared/protocol';
-import { isValidChatText, isValidDisplayName, sanitizeChatText, sanitizeDisplayName } from '../../shared/validation';
+import {
+  chunkCountForSize,
+  isValidChatFileChunk,
+  isValidChatFileSize,
+  isValidChatText,
+  isValidDisplayName,
+  sanitizeChatText,
+  sanitizeDisplayName,
+  sanitizeFileName,
+} from '../../shared/validation';
 
 export interface SignalingServerOptions {
   port: number;
@@ -41,6 +55,21 @@ function clientIp(socket: WebSocket, reqIp?: string): string {
   return raw.replace('::ffff:', '') || 'unknown';
 }
 
+interface IncomingFile {
+  meta: ChatFileInfo;
+  chunks: Map<number, Buffer>;
+  receivedBytes: number;
+  from: string;
+  displayName: string;
+}
+
+interface StoredFile {
+  meta: ChatFileInfo;
+  from: string;
+  displayName: string;
+  data: Buffer;
+}
+
 export class SignalingServer {
   readonly roomCode: string;
   readonly hostToken: string;
@@ -54,6 +83,9 @@ export class SignalingServer {
   private hostId: string | null = null;
   private locked = false;
   private chatHistory: ChatPayload[] = [];
+  private incomingFiles = new Map<string, IncomingFile>();
+  private storedFiles = new Map<string, StoredFile>();
+  private storedFileBytes = 0;
   boundPort = 0;
 
   constructor(options: SignalingServerOptions) {
@@ -123,6 +155,9 @@ export class SignalingServer {
     this.hostId = null;
     this.locked = false;
     this.chatHistory = [];
+    this.incomingFiles.clear();
+    this.storedFiles.clear();
+    this.storedFileBytes = 0;
 
     await new Promise<void>((resolve) => {
       if (this.wss) {
@@ -204,6 +239,15 @@ export class SignalingServer {
         break;
       case 'chat':
         this.handleChat(client, message.text);
+        break;
+      case 'file-start':
+        this.handleFileStart(client, message.file);
+        break;
+      case 'file-chunk':
+        this.handleFileChunk(client, message.fileId, message.index, message.data);
+        break;
+      case 'file-end':
+        this.handleFileEnd(client, message.fileId);
         break;
       case 'media-state':
         this.handleMediaState(client, message);
@@ -333,6 +377,9 @@ export class SignalingServer {
     }
     for (const message of this.chatHistory) {
       this.send(client.socket, { type: 'chat', message });
+      if (message.file) {
+        this.replayStoredFile(client, message);
+      }
     }
   }
 
@@ -358,6 +405,150 @@ export class SignalingServer {
       this.chatHistory.shift();
     }
     this.broadcastAdmitted({ type: 'chat', message: payload });
+  }
+
+  private handleFileStart(client: ClientRecord, file: ChatFileInfo): void {
+    if (!client.admitted) return;
+    const name = sanitizeFileName(file?.name ?? '');
+    const size = Number(file?.size);
+    const mime = typeof file?.mime === 'string' ? file.mime.slice(0, 120) : 'application/octet-stream';
+    const id = typeof file?.id === 'string' ? file.id : '';
+    if (!id || id.length < 8 || id.length > 80 || !isValidChatFileSize(size)) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'That file cannot be shared.' });
+      return;
+    }
+    const chunkCount = chunkCountForSize(size);
+    if (file.chunkCount !== chunkCount) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'File chunk metadata is invalid.' });
+      return;
+    }
+    const meta: ChatFileInfo = { id, name, size, mime: mime || 'application/octet-stream', chunkCount };
+    this.incomingFiles.set(this.transferKey(client.id, id), {
+      meta,
+      chunks: new Map(),
+      receivedBytes: 0,
+      from: client.id,
+      displayName: client.displayName,
+    });
+    this.broadcastAdmitted(
+      { type: 'file-start', from: client.id, displayName: client.displayName, file: meta },
+      client.id,
+    );
+  }
+
+  private handleFileChunk(client: ClientRecord, fileId: string, index: number, data: string): void {
+    if (!client.admitted) return;
+    const transfer = this.incomingFiles.get(this.transferKey(client.id, fileId));
+    if (!transfer) return;
+    if (!isValidChatFileChunk(index, data, transfer.meta.chunkCount)) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'A file chunk was rejected.' });
+      return;
+    }
+    if (transfer.chunks.has(index)) return;
+    const bytes = Buffer.from(data, 'base64');
+    if (bytes.length === 0 || bytes.length > CHAT_FILE_CHUNK_BYTES) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'A file chunk was rejected.' });
+      return;
+    }
+    transfer.chunks.set(index, bytes);
+    transfer.receivedBytes += bytes.length;
+    if (transfer.receivedBytes > transfer.meta.size) {
+      this.incomingFiles.delete(this.transferKey(client.id, fileId));
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'The shared file exceeded its declared size.' });
+      return;
+    }
+    this.broadcastAdmitted({ type: 'file-chunk', from: client.id, fileId, index, data }, client.id);
+  }
+
+  private handleFileEnd(client: ClientRecord, fileId: string): void {
+    if (!client.admitted) return;
+    const key = this.transferKey(client.id, fileId);
+    const transfer = this.incomingFiles.get(key);
+    if (!transfer) return;
+    this.incomingFiles.delete(key);
+    if (transfer.chunks.size !== transfer.meta.chunkCount || transfer.receivedBytes !== transfer.meta.size) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'The shared file was incomplete.' });
+      return;
+    }
+    const payload: ChatPayload = {
+      id: transfer.meta.id,
+      from: client.id,
+      displayName: client.displayName,
+      text: transfer.meta.name,
+      ts: Date.now(),
+      file: transfer.meta,
+    };
+    this.chatHistory.push(payload);
+    if (this.chatHistory.length > 500) {
+      this.chatHistory.shift();
+    }
+    this.storeFile(transfer);
+    this.broadcastAdmitted({
+      type: 'file-end',
+      from: client.id,
+      displayName: client.displayName,
+      file: transfer.meta,
+      ts: payload.ts,
+    });
+  }
+
+  private storeFile(transfer: IncomingFile): void {
+    const parts: Buffer[] = [];
+    for (let index = 0; index < transfer.meta.chunkCount; index += 1) {
+      const chunk = transfer.chunks.get(index);
+      if (!chunk) return;
+      parts.push(chunk);
+    }
+    const data = Buffer.concat(parts);
+    while (this.storedFileBytes + data.length > MAX_CHAT_FILE_HISTORY_BYTES && this.storedFiles.size > 0) {
+      const oldest = this.storedFiles.keys().next().value;
+      if (!oldest) break;
+      const removed = this.storedFiles.get(oldest);
+      this.storedFiles.delete(oldest);
+      this.storedFileBytes -= removed?.data.length ?? 0;
+    }
+    if (data.length > MAX_CHAT_FILE_HISTORY_BYTES) return;
+    this.storedFiles.set(transfer.meta.id, {
+      meta: transfer.meta,
+      from: transfer.from,
+      displayName: transfer.displayName,
+      data,
+    });
+    this.storedFileBytes += data.length;
+  }
+
+  private replayStoredFile(client: ClientRecord, message: ChatPayload): void {
+    if (!message.file) return;
+    const stored = this.storedFiles.get(message.file.id);
+    if (!stored) return;
+    this.send(client.socket, {
+      type: 'file-start',
+      from: stored.from,
+      displayName: stored.displayName,
+      file: stored.meta,
+    });
+    for (let index = 0; index < stored.meta.chunkCount; index += 1) {
+      const start = index * CHAT_FILE_CHUNK_BYTES;
+      const chunk = stored.data.subarray(start, start + CHAT_FILE_CHUNK_BYTES);
+      this.send(client.socket, {
+        type: 'file-chunk',
+        from: stored.from,
+        fileId: stored.meta.id,
+        index,
+        data: chunk.toString('base64'),
+      });
+    }
+    this.send(client.socket, {
+      type: 'file-end',
+      from: stored.from,
+      displayName: stored.displayName,
+      file: stored.meta,
+      ts: message.ts,
+    });
+  }
+
+  private transferKey(clientId: string, fileId: string): string {
+    return `${clientId}:${fileId}`;
   }
 
   private handleMediaState(
