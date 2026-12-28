@@ -181,6 +181,47 @@ describe('embedded TLS/WSS signaling server', () => {
     expect(hostHeard.message.displayName).toBe('Chat Guest');
   });
 
+  it('relays chunked chat files between admitted participants', async () => {
+    const current = await boot();
+    const { host } = await joinHost(current);
+    const guest = await connectClient(current);
+    clients.push(guest);
+    guest.send({ type: 'join', roomCode: current.roomCode, displayName: 'File Guest' });
+    await guest.waitFor('lobby-waiting');
+    const lobby = await host.waitFor('lobby-update', 4000, (message) => message.pending.length > 0);
+    host.send({ type: 'lobby-allow', guestId: lobby.pending[0]!.id });
+    await guest.waitFor('admitted');
+    await host.waitFor('participant-joined');
+
+    const payload = Buffer.from('hello-directmeet-file');
+    const file = {
+      id: 'file-transfer-1',
+      name: 'notes.txt',
+      size: payload.length,
+      mime: 'text/plain',
+      chunkCount: 1,
+    };
+    guest.send({ type: 'file-start', file });
+    const start = await host.waitFor('file-start');
+    expect(start.file.name).toBe('notes.txt');
+    expect(start.displayName).toBe('File Guest');
+
+    guest.send({ type: 'file-chunk', fileId: file.id, index: 0, data: payload.toString('base64') });
+    const chunk = await host.waitFor('file-chunk');
+    expect(Buffer.from(chunk.data, 'base64').toString()).toBe('hello-directmeet-file');
+
+    guest.send({ type: 'file-end', fileId: file.id });
+    const end = await host.waitFor('file-end');
+    expect(end.file.size).toBe(payload.length);
+
+    guest.send({
+      type: 'file-start',
+      file: { id: 'too-big-file', name: 'huge.bin', size: 9 * 1024 * 1024, mime: 'application/octet-stream', chunkCount: 576 },
+    });
+    const error = await guest.waitFor('error');
+    expect(error.code).toBe('bad-file');
+  });
+
   it('rejects a TLS client that pins the wrong fingerprint', async () => {
     const current = await boot();
     await expect(connectClient(current, 'cd'.repeat(32))).rejects.toThrow(/fingerprint/i);

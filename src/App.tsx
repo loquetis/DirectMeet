@@ -3,19 +3,20 @@ import { DEFAULT_SIGNALING_PORT } from '../shared/constants';
 import { formatFingerprint } from '../shared/fingerprint';
 import type { DesktopSourceDto, HostNetworkDto } from '../shared/ipc';
 import { parseInviteUri, tryParseInviteUri } from '../shared/invite';
-import type { ChatPayload, ParticipantInfo, PendingGuest, ServerMessage } from '../shared/protocol';
+import type { ChatFileInfo, ChatPayload, ParticipantInfo, PendingGuest, ServerMessage } from '../shared/protocol';
 import { ChatPanel } from './components/ChatPanel';
 import { InvitePopover } from './components/InvitePopover';
 import { ParticipantsPanel } from './components/ParticipantsPanel';
 import { ScreenSharePicker } from './components/ScreenSharePicker';
 import { VideoTile } from './components/VideoTile';
 import { ActiveSpeakerMonitor } from './media/activeSpeaker';
+import { BackgroundBlurProcessor, BLUR_LEVELS, type BlurLevel } from './media/backgroundBlur';
+import { assembleFile, decodeChunk, describeLocalFile, downloadBlob, readFileChunk } from './media/chatFiles';
 import { listDevices, openLocalMedia, openScreenShare, stopStream, type DeviceLists } from './media/devices';
 import { MeshManager, type RemotePeerMedia } from './webrtc/mesh';
 
 type Screen = 'home' | 'prejoin' | 'waiting' | 'meeting' | 'ended';
 type Intent = 'host' | 'join';
-type LayoutMode = 'grid' | 'spotlight';
 
 interface JoinDraft {
   invite: string;
@@ -68,7 +69,6 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [peopleOpen, setPeopleOpen] = useState(true);
   const [unread, setUnread] = useState(0);
-  const [layout, setLayout] = useState<LayoutMode>('grid');
   const [network, setNetwork] = useState<HostNetworkDto | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [remoteMedia, setRemoteMedia] = useState<Record<string, RemotePeerMedia>>({});
@@ -77,6 +77,10 @@ export default function App() {
   const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
   const [endedReason, setEndedReason] = useState('The meeting has ended.');
   const [copied, setCopied] = useState(false);
+  const [blurLevel, setBlurLevel] = useState<BlurLevel>('off');
+  const [blurNotice, setBlurNotice] = useState<string | null>(null);
+  const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
+  const [fileReady, setFileReady] = useState<Record<string, boolean>>({});
 
   const meshRef = useRef<MeshManager | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -85,11 +89,20 @@ export default function App() {
   const selfIdRef = useRef('');
   const chatOpenRef = useRef(false);
   const pendingCountRef = useRef(0);
+  const blurRef = useRef<BackgroundBlurProcessor | null>(null);
+  const outgoingVideoRef = useRef<MediaStreamTrack | null>(null);
+  const previewStreamRef = useRef<MediaStream | null>(null);
+  const incomingFilesRef = useRef<Map<string, { meta: ChatFileInfo; chunks: Map<number, Uint8Array> }>>(new Map());
+  const fileBlobsRef = useRef<Map<string, Blob>>(new Map());
+  const messageQueueRef = useRef(Promise.resolve());
+  const blurLevelRef = useRef<BlurLevel>('off');
+  blurLevelRef.current = blurLevel;
 
   chatOpenRef.current = chatOpen;
 
   const isHost = self?.role === 'host';
   const sharingParticipant = participants.find((person) => person.screenSharing) ?? null;
+  const localPreview = previewStream ?? localStream;
 
   const persistName = (name: string) => {
     setDisplayName(name);
@@ -110,6 +123,38 @@ export default function App() {
     }
   }, []);
 
+  const applyBlurToCamera = useCallback(async (stream: MediaStream | null, level: BlurLevel) => {
+    const cameraTrack = stream?.getVideoTracks()[0] ?? null;
+    if (!blurRef.current) blurRef.current = new BackgroundBlurProcessor();
+    const processor = blurRef.current;
+    const outputTrack = await processor.setLevel(level).then(() => processor.setSourceTrack(cameraTrack));
+    outgoingVideoRef.current = outputTrack;
+    if (level !== 'off' && processor.unavailableReason) {
+      setBlurNotice(processor.unavailableReason);
+      setBlurLevel('off');
+    } else if (level !== 'off') {
+      setBlurNotice(null);
+    }
+    if (previewStreamRef.current) {
+      previewStreamRef.current.getTracks().forEach((track) => {
+        if (track !== cameraTrack && track !== stream?.getAudioTracks()[0]) track.stop();
+      });
+    }
+    if (stream && outputTrack && outputTrack !== cameraTrack) {
+      const previewTracks: MediaStreamTrack[] = [];
+      const audioTrack = stream.getAudioTracks()[0];
+      if (audioTrack) previewTracks.push(audioTrack);
+      previewTracks.push(outputTrack);
+      const preview = new MediaStream(previewTracks);
+      previewStreamRef.current = preview;
+      setPreviewStream(preview);
+    } else {
+      previewStreamRef.current = stream;
+      setPreviewStream(stream);
+    }
+    return outputTrack;
+  }, []);
+
   const startPreview = useCallback(async () => {
     stopStream(localStreamRef.current);
     try {
@@ -121,15 +166,17 @@ export default function App() {
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
+      await applyBlurToCamera(stream, blurLevelRef.current);
       await refreshDevices();
     } catch (error) {
       localStreamRef.current = null;
       setLocalStream(null);
+      setPreviewStream(null);
       setAudioEnabled(false);
       setVideoEnabled(false);
       throw error;
     }
-  }, [audioDeviceId, audioEnabled, refreshDevices, videoDeviceId, videoEnabled]);
+  }, [applyBlurToCamera, audioDeviceId, audioEnabled, refreshDevices, videoDeviceId, videoEnabled]);
 
   const sendMediaState = useCallback(
     async (next?: { audio?: boolean; video?: boolean; screen?: boolean }) => {
@@ -154,6 +201,14 @@ export default function App() {
     stopStream(localStreamRef.current);
     localStreamRef.current = null;
     setLocalStream(null);
+    blurRef.current?.stop();
+    blurRef.current = null;
+    outgoingVideoRef.current = null;
+    previewStreamRef.current = null;
+    setPreviewStream(null);
+    incomingFilesRef.current.clear();
+    fileBlobsRef.current.clear();
+    setFileReady({});
     setRemoteMedia({});
     setParticipants([]);
     setPending([]);
@@ -196,7 +251,10 @@ export default function App() {
 
   const applyLocalTracksToMesh = useCallback(() => {
     const stream = localStreamRef.current;
-    meshRef.current?.setLocalTracks(stream?.getAudioTracks()[0] ?? null, stream?.getVideoTracks()[0] ?? null);
+    meshRef.current?.setLocalTracks(
+      stream?.getAudioTracks()[0] ?? null,
+      outgoingVideoRef.current ?? stream?.getVideoTracks()[0] ?? null,
+    );
   }, []);
 
   const handleServerMessage = useCallback(
@@ -274,6 +332,48 @@ export default function App() {
             setUnread((count) => count + 1);
           }
           break;
+        case 'file-start':
+          incomingFilesRef.current.set(message.file.id, { meta: message.file, chunks: new Map() });
+          break;
+        case 'file-chunk': {
+          const transfer = incomingFilesRef.current.get(message.fileId);
+          if (transfer) {
+            transfer.chunks.set(message.index, decodeChunk(message.data));
+          }
+          break;
+        }
+        case 'file-end': {
+          const transfer = incomingFilesRef.current.get(message.file.id);
+          if (transfer) {
+            try {
+              const blob = assembleFile(transfer.chunks, message.file.chunkCount, message.file.mime);
+              fileBlobsRef.current.set(message.file.id, blob);
+              setFileReady((current) => ({ ...current, [message.file.id]: true }));
+            } catch {
+              setError('A shared file could not be assembled.');
+            }
+            incomingFilesRef.current.delete(message.file.id);
+          }
+          setChat((current) =>
+            current.some((item) => item.id === message.file.id)
+              ? current
+              : [
+                  ...current,
+                  {
+                    id: message.file.id,
+                    from: message.from,
+                    displayName: message.displayName,
+                    text: message.file.name,
+                    ts: message.ts,
+                    file: message.file,
+                  },
+                ],
+          );
+          if (!chatOpenRef.current && message.from !== selfIdRef.current) {
+            setUnread((count) => count + 1);
+          }
+          break;
+        }
         case 'media-state':
           setParticipants((current) =>
             current.map((person) =>
@@ -307,7 +407,11 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = api.onEvent((event) => {
       if (event.type === 'signaling') {
-        void handleServerMessage(event.message);
+        messageQueueRef.current = messageQueueRef.current
+          .then(() => handleServerMessage(event.message))
+          .catch((error) => {
+            console.warn('Failed to handle signaling message', error);
+          });
       } else if (event.type === 'signaling-closed') {
         if (screen === 'meeting' || screen === 'waiting') {
           setEndedReason(event.reason);
@@ -342,7 +446,10 @@ export default function App() {
     localStreamRef.current?.getVideoTracks().forEach((track) => {
       track.enabled = videoEnabled;
     });
-  }, [audioEnabled, videoEnabled, localStream]);
+    if (outgoingVideoRef.current) {
+      outgoingVideoRef.current.enabled = videoEnabled;
+    }
+  }, [audioEnabled, videoEnabled, localStream, previewStream]);
 
   const goPrejoin = async (nextIntent: Intent) => {
     setError(null);
@@ -458,7 +565,31 @@ export default function App() {
     stopStream(localStreamRef.current);
     localStreamRef.current = stream;
     setLocalStream(stream);
+    await applyBlurToCamera(stream, blurLevelRef.current);
     applyLocalTracksToMesh();
+  };
+
+  const changeBlur = async (level: BlurLevel) => {
+    setBlurLevel(level);
+    blurLevelRef.current = level;
+    await applyBlurToCamera(localStreamRef.current, level);
+    applyLocalTracksToMesh();
+  };
+
+  const sendChatFile = async (file: File) => {
+    try {
+      const meta = describeLocalFile(file);
+      await api.send({ type: 'file-start', file: meta });
+      for (let index = 0; index < meta.chunkCount; index += 1) {
+        const data = await readFileChunk(file, index);
+        await api.send({ type: 'file-chunk', fileId: meta.id, index, data });
+      }
+      fileBlobsRef.current.set(meta.id, file);
+      setFileReady((current) => ({ ...current, [meta.id]: true }));
+      await api.send({ type: 'file-end', fileId: meta.id });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send that file');
+    }
   };
 
   const startShare = async () => {
@@ -482,7 +613,6 @@ export default function App() {
         void stopShare();
       });
       await meshRef.current?.setScreenTrack(track);
-      setLayout('spotlight');
       setParticipants((current) =>
         current.map((person) => (person.id === selfIdRef.current ? { ...person, screenSharing: true } : person)),
       );
@@ -503,7 +633,7 @@ export default function App() {
     await sendMediaState({ screen: false });
   };
 
-  const spotlightShare = useMemo(() => {
+  const sharedScreen = useMemo(() => {
     if (screenStream) {
       return { name: `${displayName} (your screen)`, stream: screenStream, local: true };
     }
@@ -619,10 +749,21 @@ export default function App() {
                 muted
                 playsInline
                 ref={(node) => {
-                  if (node) node.srcObject = localStream;
+                  if (node) node.srcObject = localPreview;
                 }}
               />
               {!videoEnabled && <div className="preview-fallback">Camera is off</div>}
+            </div>
+            {blurNotice && <div className="info-banner">{blurNotice}</div>}
+            <div className="field">
+              <label>Background blur</label>
+              <select value={blurLevel} onChange={(event) => void changeBlur(event.target.value as BlurLevel)}>
+                {BLUR_LEVELS.map((level) => (
+                  <option key={level.id} value={level.id}>
+                    {level.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="device-grid">
               <div>
@@ -686,7 +827,7 @@ export default function App() {
                 muted
                 playsInline
                 ref={(node) => {
-                  if (node) node.srcObject = localStream;
+                  if (node) node.srcObject = localPreview;
                 }}
               />
             </div>
@@ -721,9 +862,6 @@ export default function App() {
                   Invite
                 </button>
               )}
-              <button className="btn" onClick={() => setLayout(layout === 'grid' ? 'spotlight' : 'grid')}>
-                {layout === 'grid' ? 'Spotlight' : 'Grid'}
-              </button>
             </div>
             {inviteOpen && network && (
               <InvitePopover network={network} onCopy={(text) => void copyText(text)} onClose={() => setInviteOpen(false)} />
@@ -732,42 +870,21 @@ export default function App() {
           <div className="meeting-body">
             <div className="stage">
               {error && <div className="error-banner">{error}</div>}
-              {(layout === 'spotlight' || spotlightShare) && spotlightShare && (
+              {blurNotice && <div className="info-banner">{blurNotice}</div>}
+              {sharedScreen && (
                 <VideoTile
-                  spotlight
-                  name={spotlightShare.name}
-                  stream={spotlightShare.stream}
-                  muted={spotlightShare.local}
+                  featured
+                  name={sharedScreen.name}
+                  stream={sharedScreen.stream}
+                  muted={sharedScreen.local}
                   videoEnabled
                   sharing
                 />
               )}
-              {layout === 'spotlight' && !spotlightShare && (
-                <VideoTile
-                  spotlight
-                  name={
-                    participants.find((person) => person.id === activeSpeaker)?.displayName ||
-                    self?.displayName ||
-                    'Speaker'
-                  }
-                  stream={
-                    activeSpeaker && activeSpeaker !== self?.id
-                      ? remoteMedia[activeSpeaker]?.cameraStream ?? null
-                      : localStream
-                  }
-                  muted={!activeSpeaker || activeSpeaker === self?.id}
-                  mirror={!activeSpeaker || activeSpeaker === self?.id}
-                  videoEnabled={
-                    activeSpeaker && activeSpeaker !== self?.id
-                      ? participants.find((person) => person.id === activeSpeaker)?.videoEnabled
-                      : videoEnabled
-                  }
-                />
-              )}
-              <div className={`grid ${layout === 'spotlight' || spotlightShare ? 'compact' : ''}`}>
+              <div className={`grid ${sharedScreen ? 'compact' : ''}`}>
                 <VideoTile
                   name={`${displayName} (you)`}
-                  stream={localStream}
+                  stream={localPreview}
                   muted
                   mirror
                   speaking={activeSpeaker === self?.id}
@@ -807,7 +924,13 @@ export default function App() {
               <ChatPanel
                 messages={chat}
                 selfId={self?.id ?? ''}
+                fileReady={fileReady}
                 onSend={(text) => void api.send({ type: 'chat', text })}
+                onSendFile={(file) => void sendChatFile(file)}
+                onSaveFile={(fileId, fileName) => {
+                  const blob = fileBlobsRef.current.get(fileId);
+                  if (blob) downloadBlob(blob, fileName);
+                }}
                 onCopy={(text) => void copyText(text)}
                 onOpenLink={(url) => void api.openExternal(url)}
               />
@@ -820,6 +943,16 @@ export default function App() {
             <button className={`ctrl ${videoEnabled ? '' : 'off'}`} onClick={() => void toggleVideo()}>
               {videoEnabled ? 'Camera' : 'Camera off'}
             </button>
+            <label className="ctrl">
+              Blur
+              <select value={blurLevel} onChange={(event) => void changeBlur(event.target.value as BlurLevel)}>
+                {BLUR_LEVELS.map((level) => (
+                  <option key={level.id} value={level.id}>
+                    {level.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="ctrl">
               Mic
               <select value={audioDeviceId} onChange={(event) => void changeDevice('audio', event.target.value)}>

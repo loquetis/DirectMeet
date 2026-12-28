@@ -16,12 +16,21 @@ export interface PendingGuest {
   requestedAt: number;
 }
 
+export interface ChatFileInfo {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  chunkCount: number;
+}
+
 export interface ChatPayload {
   id: string;
   from: string;
   displayName: string;
   text: string;
   ts: number;
+  file?: ChatFileInfo;
 }
 
 export type SignalData =
@@ -44,6 +53,9 @@ export type ClientMessage =
   | { type: 'lock-room'; locked: boolean }
   | { type: 'signal'; to: string; data: SignalData }
   | { type: 'chat'; text: string }
+  | { type: 'file-start'; file: ChatFileInfo }
+  | { type: 'file-chunk'; fileId: string; index: number; data: string }
+  | { type: 'file-end'; fileId: string }
   | { type: 'media-state'; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
   | { type: 'leave' };
 
@@ -65,6 +77,9 @@ export type ServerMessage =
   | { type: 'room-lock'; locked: boolean }
   | { type: 'signal'; from: string; data: SignalData }
   | { type: 'chat'; message: ChatPayload }
+  | { type: 'file-start'; from: string; displayName: string; file: ChatFileInfo }
+  | { type: 'file-chunk'; from: string; fileId: string; index: number; data: string }
+  | { type: 'file-end'; from: string; displayName: string; file: ChatFileInfo; ts: number }
   | { type: 'media-state'; participantId: string; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
   | { type: 'host-ended'; reason: string }
   | { type: 'error'; code: string; message: string };

@@ -23,9 +23,34 @@ interface PeerEntry {
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
+  screenTransceiver: RTCRtpTransceiver | null;
 }
 
 const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+
+export function negotiatedTransceivers(pc: RTCPeerConnection): RTCRtpTransceiver[] {
+  return pc.getTransceivers().filter((transceiver) => transceiver.mid != null && transceiver.direction !== 'stopped');
+}
+
+export function videoTransceiversOf(pc: RTCPeerConnection): RTCRtpTransceiver[] {
+  return negotiatedTransceivers(pc).filter((transceiver) => transceiver.receiver.track?.kind === 'video');
+}
+
+export function isScreenTransceiver(
+  transceiver: RTCRtpTransceiver,
+  screenTransceiver: RTCRtpTransceiver | null,
+  videoTransceivers: RTCRtpTransceiver[],
+): boolean {
+  if (screenTransceiver) {
+    if (transceiver === screenTransceiver) return true;
+    if (screenTransceiver.mid != null && transceiver.mid === screenTransceiver.mid) return true;
+  }
+  // DirectMeet always negotiates camera video first and screen video second.
+  if (videoTransceivers.length >= 2) {
+    return transceiver === videoTransceivers[videoTransceivers.length - 1];
+  }
+  return false;
+}
 
 export class MeshManager {
   private peers = new Map<string, PeerEntry>();
@@ -43,16 +68,21 @@ export class MeshManager {
   setLocalTracks(audio: MediaStreamTrack | null, video: MediaStreamTrack | null): void {
     this.localAudio = audio;
     this.localVideo = video;
-    for (const peer of this.peers.values()) {
-      void peer.audioSender?.replaceTrack(audio);
-      void peer.videoSender?.replaceTrack(video);
+    for (const [id, peer] of this.peers) {
+      void this.applyLocalCameraTracks(id, peer);
     }
   }
 
   async setScreenTrack(track: MediaStreamTrack | null): Promise<void> {
     this.localScreen = track;
     for (const [id, peer] of this.peers) {
-      await peer.screenSender?.replaceTrack(track);
+      if (peer.screenSender) {
+        await peer.screenSender.replaceTrack(track);
+      } else if (track) {
+        peer.screenSender = peer.pc.addTrack(track);
+        peer.screenTransceiver =
+          peer.pc.getTransceivers().find((transceiver) => transceiver.sender === peer.screenSender) ?? null;
+      }
       await this.negotiate(id);
     }
   }
@@ -61,9 +91,9 @@ export class MeshManager {
     if (participant.id === this.selfId) return;
     const peer = this.ensurePeer(participant.id);
     if (initiate) {
+      this.prepareOfferMedia(peer);
       await this.negotiate(participant.id);
     }
-    void peer;
   }
 
   async handleSignal(from: string, data: SignalData): Promise<void> {
@@ -77,7 +107,17 @@ export class MeshManager {
       if (peer.ignoreOffer) {
         return;
       }
+      if (offerCollision && peer.polite) {
+        try {
+          await pc.setLocalDescription({ type: 'rollback' });
+        } catch {
+          // Rollback is best-effort; setRemoteDescription will surface a hard failure.
+        }
+      }
       await pc.setRemoteDescription(description);
+      this.syncNegotiatedSenders(peer);
+      await this.attachLocalMediaToNegotiatedTransceivers(peer);
+      this.routeExistingTracks(peer);
       await this.flushIce(peer);
       if (data.kind === 'offer') {
         const answer = await pc.createAnswer();
@@ -126,10 +166,6 @@ export class MeshManager {
     const screenStream = new MediaStream();
     const polite = this.selfId > participantId;
 
-    const audioTransceiver = pc.addTransceiver(this.localAudio ?? 'audio', { direction: 'sendrecv' });
-    const videoTransceiver = pc.addTransceiver(this.localVideo ?? 'video', { direction: 'sendrecv' });
-    const screenTransceiver = pc.addTransceiver(this.localScreen ?? 'video', { direction: 'sendrecv' });
-
     const entry: PeerEntry = {
       pc,
       makingOffer: false,
@@ -138,10 +174,26 @@ export class MeshManager {
       pendingIce: [],
       cameraStream,
       screenStream,
-      audioSender: audioTransceiver.sender,
-      videoSender: videoTransceiver.sender,
-      screenSender: screenTransceiver.sender,
+      audioSender: null,
+      videoSender: null,
+      screenSender: null,
+      screenTransceiver: null,
     };
+
+    // addTrack() transceivers are reused when answering a remote offer.
+    // addTransceiver() transceivers are not, which left the first join one-way
+    // until a later screenshare renegotiation.
+    if (this.localAudio) {
+      entry.audioSender = pc.addTrack(this.localAudio);
+    }
+    if (this.localVideo) {
+      entry.videoSender = pc.addTrack(this.localVideo);
+    }
+    if (this.localScreen) {
+      entry.screenSender = pc.addTrack(this.localScreen);
+      entry.screenTransceiver =
+        pc.getTransceivers().find((transceiver) => transceiver.sender === entry.screenSender) ?? null;
+    }
 
     pc.onicecandidate = (event) => {
       this.callbacks.sendSignal(participantId, {
@@ -158,20 +210,23 @@ export class MeshManager {
     };
 
     pc.ontrack = (event) => {
-      const track = event.track;
-      const isScreen = event.transceiver === screenTransceiver || event.transceiver.mid === screenTransceiver.mid;
-      const target = isScreen ? screenStream : cameraStream;
-      if (!target.getTracks().includes(track)) {
-        target.addTrack(track);
-      }
-      track.onunmute = () => {
-        this.callbacks.onRemoteMedia({ participantId, cameraStream, screenStream });
+      this.routeTrack(entry, event.track, event.transceiver);
+      event.track.onunmute = () => {
+        this.callbacks.onRemoteMedia({
+          participantId,
+          cameraStream: entry.cameraStream,
+          screenStream: entry.screenStream,
+        });
       };
-      track.onended = () => {
-        target.removeTrack(track);
-        this.callbacks.onRemoteMedia({ participantId, cameraStream, screenStream });
+      event.track.onended = () => {
+        entry.cameraStream.removeTrack(event.track);
+        entry.screenStream.removeTrack(event.track);
+        this.callbacks.onRemoteMedia({
+          participantId,
+          cameraStream: entry.cameraStream,
+          screenStream: entry.screenStream,
+        });
       };
-      this.callbacks.onRemoteMedia({ participantId, cameraStream, screenStream });
     };
 
     pc.onconnectionstatechange = () => {
@@ -182,6 +237,121 @@ export class MeshManager {
 
     this.peers.set(participantId, entry);
     return entry;
+  }
+
+  private prepareOfferMedia(peer: PeerEntry): void {
+    const { pc } = peer;
+    if (!peer.audioSender) {
+      const transceiver = pc.addTransceiver('audio', { direction: 'recvonly' });
+      peer.audioSender = transceiver.sender;
+    }
+    if (!peer.videoSender) {
+      const transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
+      peer.videoSender = transceiver.sender;
+    }
+    if (!peer.screenSender) {
+      const transceiver = pc.addTransceiver(this.localScreen ?? 'video', { direction: 'sendrecv' });
+      peer.screenTransceiver = transceiver;
+      peer.screenSender = transceiver.sender;
+    }
+  }
+
+  private syncNegotiatedSenders(peer: PeerEntry): void {
+    const negotiated = negotiatedTransceivers(peer.pc);
+    const audio = negotiated.find((transceiver) => transceiver.receiver.track?.kind === 'audio');
+    const videos = negotiated.filter((transceiver) => transceiver.receiver.track?.kind === 'video');
+    if (audio) peer.audioSender = audio.sender;
+    if (videos[0]) peer.videoSender = videos[0].sender;
+    if (videos.length >= 2) {
+      peer.screenTransceiver = videos[videos.length - 1] ?? null;
+      peer.screenSender = peer.screenTransceiver?.sender ?? null;
+    } else if (videos.length === 1 && this.localScreen && !this.localVideo) {
+      peer.screenTransceiver = videos[0] ?? null;
+      peer.screenSender = peer.screenTransceiver?.sender ?? null;
+    }
+  }
+
+  private async attachLocalMediaToNegotiatedTransceivers(peer: PeerEntry): Promise<void> {
+    const negotiated = negotiatedTransceivers(peer.pc);
+    const audio = negotiated.find((transceiver) => transceiver.receiver.track?.kind === 'audio');
+    const videos = negotiated.filter((transceiver) => transceiver.receiver.track?.kind === 'video');
+    const camera = videos[0];
+    const screen = videos.length >= 2 ? videos[videos.length - 1] : peer.screenTransceiver;
+
+    if (audio) {
+      if (this.localAudio) {
+        await audio.sender.replaceTrack(this.localAudio);
+        audio.direction = 'sendrecv';
+      } else if (audio.direction === 'recvonly') {
+        audio.direction = 'recvonly';
+      }
+      peer.audioSender = audio.sender;
+    }
+
+    if (camera) {
+      if (this.localVideo) {
+        await camera.sender.replaceTrack(this.localVideo);
+        camera.direction = 'sendrecv';
+      }
+      peer.videoSender = camera.sender;
+    }
+
+    if (screen) {
+      screen.direction = 'sendrecv';
+      if (this.localScreen) {
+        await screen.sender.replaceTrack(this.localScreen);
+      }
+      peer.screenTransceiver = screen;
+      peer.screenSender = screen.sender;
+    }
+  }
+
+  private async applyLocalCameraTracks(participantId: string, peer: PeerEntry): Promise<void> {
+    let needsNegotiation = false;
+    if (peer.audioSender) {
+      await peer.audioSender.replaceTrack(this.localAudio);
+    } else if (this.localAudio) {
+      peer.audioSender = peer.pc.addTrack(this.localAudio);
+      needsNegotiation = peer.pc.signalingState !== 'stable' || Boolean(peer.pc.remoteDescription);
+    }
+
+    if (peer.videoSender) {
+      await peer.videoSender.replaceTrack(this.localVideo);
+    } else if (this.localVideo) {
+      peer.videoSender = peer.pc.addTrack(this.localVideo);
+      needsNegotiation = peer.pc.signalingState !== 'stable' || Boolean(peer.pc.remoteDescription);
+    }
+
+    if (needsNegotiation && peer.pc.signalingState === 'stable') {
+      await this.negotiate(participantId);
+    }
+  }
+
+  private routeExistingTracks(peer: PeerEntry): void {
+    for (const transceiver of negotiatedTransceivers(peer.pc)) {
+      const track = transceiver.receiver.track;
+      if (track) this.routeTrack(peer, track, transceiver);
+    }
+  }
+
+  private routeTrack(peer: PeerEntry, track: MediaStreamTrack, transceiver: RTCRtpTransceiver): void {
+    const videos = videoTransceiversOf(peer.pc);
+    const screen = isScreenTransceiver(transceiver, peer.screenTransceiver, videos);
+    const target = track.kind === 'video' && screen ? peer.screenStream : peer.cameraStream;
+    const other = target === peer.screenStream ? peer.cameraStream : peer.screenStream;
+    if (other.getTracks().includes(track)) {
+      other.removeTrack(track);
+    }
+    if (!target.getTracks().includes(track)) {
+      target.addTrack(track);
+    }
+    const participantId = [...this.peers.entries()].find(([, entry]) => entry === peer)?.[0];
+    if (!participantId) return;
+    this.callbacks.onRemoteMedia({
+      participantId,
+      cameraStream: peer.cameraStream,
+      screenStream: peer.screenStream,
+    });
   }
 
   private async negotiate(participantId: string): Promise<void> {
