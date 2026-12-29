@@ -1,6 +1,6 @@
 # DirectMeet
 
-DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.2**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet server, account system, or hosted signaling service. The app does contact public STUN servers (Google) and public IP lookup services.
+DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.3**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet server, account system, or hosted signaling service.
 
 ## Features
 
@@ -75,6 +75,12 @@ On first share, macOS may ask you to enable DirectMeet under **System Settings â
 5. The host admits guests. Admitted participants form a WebRTC mesh for media. Chat and signaling stay on the host's TLS server.
 
 Guests pin the host certificate fingerprint from the invite. DirectMeet does not disable TLS verification globally.
+
+## Privacy and public servers
+
+**Use public servers to find my public IP (STUN + IP lookup)** is off by default. While it is off, DirectMeet does not contact Google STUN or public IP lookup services. LAN meetings use the local IP. For an internet guest, type your public IP or DDNS hostname, or turn the setting on.
+
+When the setting is on, DirectMeet behaves like 1.0.2: it uses Google STUN (`stun.l.google.com` and `stun1.l.google.com`) and looks up the public IP from public providers so the internet invite can fill in automatically. A custom TURN server is contacted only if you enter one.
 
 ## WAN sessions and router port forwarding
 

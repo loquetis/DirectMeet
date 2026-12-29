@@ -29,7 +29,7 @@ interface PeerEntry {
   fileChannel: RTCDataChannel | null;
 }
 
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [];
 
 export function negotiatedTransceivers(pc: RTCPeerConnection): RTCRtpTransceiver[] {
   return pc.getTransceivers().filter((transceiver) => transceiver.mid != null && transceiver.direction !== 'stopped');
@@ -66,7 +66,7 @@ export class MeshManager {
   private selfId = '';
 
   setIceServers(servers: RTCIceServer[]): void {
-    this.iceServers = servers.length > 0 ? servers : DEFAULT_ICE_SERVERS;
+    this.iceServers = servers;
   }
 
   setRemoteScreenStreamId(participantId: string, streamId: string | null): void {

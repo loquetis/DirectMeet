@@ -130,12 +130,13 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('host:start', async (_event, displayNameRaw: string) => {
+  ipcMain.handle('host:start', async (_event, displayNameRaw: string, usePublicServersRaw?: boolean) => {
     const displayName = sanitizeDisplayName(displayNameRaw ?? '');
     if (!isValidDisplayName(displayName)) {
       throw new Error('Enter a display name (1–32 characters).');
     }
-    const started = await hostSession.start(displayName);
+    const usePublicServers = Boolean(usePublicServersRaw);
+    const started = await hostSession.start(displayName, undefined, usePublicServers);
     const socket = await connectPinnedWebSocket({
       host: '127.0.0.1',
       port: started.network.port,
@@ -158,19 +159,27 @@ function registerIpc(): void {
         emit({ type: 'host-network', network: hostSession.network });
       }
     });
-    const publicIpTimer = setInterval(() => {
-      if (hostSession.network?.publicIp) {
-        emit({ type: 'host-network', network: hostSession.network });
-        clearInterval(publicIpTimer);
-      }
-    }, 500);
-    setTimeout(() => clearInterval(publicIpTimer), 8000);
+    if (usePublicServers) {
+      const publicIpTimer = setInterval(() => {
+        if (hostSession.network?.publicIp) {
+          emit({ type: 'host-network', network: hostSession.network });
+          clearInterval(publicIpTimer);
+        }
+      }, 500);
+      setTimeout(() => clearInterval(publicIpTimer), 8000);
+    }
 
     return {
       hostToken: started.hostToken,
       fingerprint: started.certificate.fingerprint,
       network: started.network,
     };
+  });
+
+  ipcMain.handle('host:lookup-public', async () => {
+    const network = await hostSession.lookupPublicIp();
+    if (network) emit({ type: 'host-network', network });
+    return network;
   });
 
   ipcMain.handle('host:stop', async () => {
