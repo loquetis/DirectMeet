@@ -1,0 +1,56 @@
+name: Feature request
+description: Suggest an idea or improvement for DirectMeet
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement. DirectMeet is a self-hosted Windows/macOS meeting app with no cloud server; proposals that fit that model are easiest to evaluate.
+  - type: input
+    id: version
+    attributes:
+      label: DirectMeet version
+      description: Version you are using, if applicable.
+      placeholder: "1.0.1"
+    validations:
+      required: false
+  - type: dropdown
+    id: platform
+    attributes:
+      label: OS / platform
+      options:
+        - Windows
+        - macOS
+        - Both
+        - Not platform-specific
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: What meeting, hosting, joining, media, chat, or packaging problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you want.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you have tried.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / screenshots
+      description: Mockups, screenshots, or extra detail.
+    validations:
+      required: false

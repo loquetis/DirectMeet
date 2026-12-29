@@ -113,6 +113,10 @@ npm test
 - Joiners must present the matching room code and wait for host approval
 - Only the host can admit, deny, kick, or lock the room
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs, suggest features, and open pull requests. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 MIT
