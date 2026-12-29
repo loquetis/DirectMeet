@@ -97,6 +97,10 @@ export default function App() {
   const messageQueueRef = useRef(Promise.resolve());
   const blurLevelRef = useRef<BlurLevel>('off');
   blurLevelRef.current = blurLevel;
+  const audioEnabledRef = useRef(audioEnabled);
+  const videoEnabledRef = useRef(videoEnabled);
+  audioEnabledRef.current = audioEnabled;
+  videoEnabledRef.current = videoEnabled;
 
   chatOpenRef.current = chatOpen;
 
@@ -130,8 +134,7 @@ export default function App() {
     const outputTrack = await processor.setLevel(level).then(() => processor.setSourceTrack(cameraTrack));
     outgoingVideoRef.current = outputTrack;
     if (level !== 'off' && processor.unavailableReason) {
-      setBlurNotice(processor.unavailableReason);
-      setBlurLevel('off');
+      setBlurNotice(`${processor.unavailableReason} DirectMeet is sending a blurred fallback instead of the raw camera.`);
     } else if (level !== 'off') {
       setBlurNotice(null);
     }
@@ -161,8 +164,8 @@ export default function App() {
       const stream = await openLocalMedia({
         audioDeviceId: audioDeviceId || undefined,
         videoDeviceId: videoDeviceId || undefined,
-        audioEnabled,
-        videoEnabled,
+        audioEnabled: audioEnabledRef.current,
+        videoEnabled: videoEnabledRef.current,
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
@@ -227,6 +230,9 @@ export default function App() {
 
   const ensureMesh = useCallback(() => {
     if (meshRef.current) return meshRef.current;
+    const turnUrl = localStorage.getItem('directmeet.turnUrl') || '';
+    const turnUser = localStorage.getItem('directmeet.turnUser') || '';
+    const turnPass = localStorage.getItem('directmeet.turnPass') || '';
     const mesh = new MeshManager({
       sendSignal: (to, data) => {
         void api.send({ type: 'signal', to, data });
@@ -249,6 +255,12 @@ export default function App() {
         });
       },
     });
+    if (turnUrl) {
+      mesh.setIceServers([
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: turnUrl, username: turnUser, credential: turnPass },
+      ]);
+    }
     meshRef.current = mesh;
     speakerRef.current = new ActiveSpeakerMonitor(setActiveSpeaker);
     return mesh;
@@ -377,6 +389,9 @@ export default function App() {
         case 'file-complete':
         case 'file-fail':
           await fileSessionRef.current?.handleServerMessage(message);
+          break;
+        case 'media-map':
+          meshRef.current?.setRemoteScreenStreamId(message.participantId, message.screenStreamId);
           break;
         case 'media-state':
           setParticipants((current) =>
@@ -544,6 +559,10 @@ export default function App() {
   const toggleAudio = async () => {
     const next = !audioEnabled;
     setAudioEnabled(next);
+    if (next && !localStreamRef.current?.getAudioTracks().length) {
+      await startPreview();
+      applyLocalTracksToMesh();
+    }
     if (screen === 'meeting') {
       await sendMediaState({ audio: next });
     }
@@ -552,6 +571,10 @@ export default function App() {
   const toggleVideo = async () => {
     const next = !videoEnabled;
     setVideoEnabled(next);
+    if (next && !localStreamRef.current?.getVideoTracks().length) {
+      await startPreview();
+      applyLocalTracksToMesh();
+    }
     if (screen === 'meeting') {
       await sendMediaState({ video: next });
     }
@@ -618,6 +641,7 @@ export default function App() {
         void stopShare();
       });
       await meshRef.current?.setScreenTrack(track);
+      await api.send({ type: 'media-map', screenStreamId: meshRef.current?.getLocalScreenStreamId() ?? stream.id });
       setParticipants((current) =>
         current.map((person) => (person.id === selfIdRef.current ? { ...person, screenSharing: true } : person)),
       );
@@ -632,6 +656,7 @@ export default function App() {
     screenStreamRef.current = null;
     setScreenStream(null);
     await meshRef.current?.setScreenTrack(null);
+    await api.send({ type: 'media-map', screenStreamId: null });
     setParticipants((current) =>
       current.map((person) => (person.id === selfIdRef.current ? { ...person, screenSharing: false } : person)),
     );
@@ -672,7 +697,7 @@ export default function App() {
               <div className="brand-mark">DM</div>
               <div>
                 <h1>DirectMeet</h1>
-                <div className="muted">Self-hosted meetings. No cloud server. Version {APP_VERSION}</div>
+                <div className="muted">Self-hosted meetings. No DirectMeet server. Version {APP_VERSION}</div>
               </div>
             </div>
             <p className="lede">
@@ -680,6 +705,31 @@ export default function App() {
               share, and chat stay peer-to-peer.
             </p>
             {error && <div className="error-banner">{error}</div>}
+            <div className="field">
+              <label>Optional TURN URL</label>
+              <input
+                defaultValue={localStorage.getItem('directmeet.turnUrl') || ''}
+                onBlur={(event) => localStorage.setItem('directmeet.turnUrl', event.target.value.trim())}
+                placeholder="turn:turn.example:3478"
+              />
+            </div>
+            <div className="row">
+              <div className="field">
+                <label>TURN username</label>
+                <input
+                  defaultValue={localStorage.getItem('directmeet.turnUser') || ''}
+                  onBlur={(event) => localStorage.setItem('directmeet.turnUser', event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>TURN credential</label>
+                <input
+                  type="password"
+                  defaultValue={localStorage.getItem('directmeet.turnPass') || ''}
+                  onBlur={(event) => localStorage.setItem('directmeet.turnPass', event.target.value)}
+                />
+              </div>
+            </div>
             <div className="field">
               <label>Display name</label>
               <input value={displayName} onChange={(event) => persistName(event.target.value)} maxLength={32} />
@@ -757,7 +807,7 @@ export default function App() {
                   if (node) node.srcObject = localPreview;
                 }}
               />
-              {!videoEnabled && <div className="preview-fallback">Camera is off</div>}
+              {!videoEnabled && <div className="preview-fallback">{audioEnabled ? 'Audio only' : 'View only'}</div>}
             </div>
             {blurNotice && <div className="info-banner">{blurNotice}</div>}
             <div className="field">

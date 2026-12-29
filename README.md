@@ -1,6 +1,6 @@
 # DirectMeet
 
-DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.1**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet cloud server, account system, or hosted signaling service.
+DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.2**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet server, account system, or hosted signaling service. The app does contact public STUN servers (Google) and public IP lookup services.
 
 ## Features
 
@@ -84,12 +84,12 @@ For guests on another network:
 
 1. Prefer automatic mapping. The invite popover shows UPnP status.
 2. If mapping fails, forward these ports on the host's router to the host computer:
-   - **TCP 47821** (or the port shown in the app) for encrypted signaling, lobby, and chat
-   - **UDP 47821** as a starting point for WebRTC media; some routers need a wider UDP range if calls connect but media does not
+   - **TCP 47821** (or the port shown in the app) for encrypted signaling, lobby, chat, and file-transfer fallback
+   - WebRTC audio, video, and screen share use dynamic UDP ports negotiated by ICE. Forwarding UDP 47821 is not required.
 3. Share the **public IP invite**. If public IP detection fails, guests can enter the public IP manually.
 4. Allow DirectMeet through the host firewall.
 
-If both sides are behind strict symmetric NAT, a direct WebRTC path may still fail. DirectMeet does not run a TURN relay, because that would require a cloud or third-party media server.
+If both sides are behind strict symmetric NAT, a direct WebRTC path may still fail. DirectMeet does not run a TURN relay. On a very restrictive network, configure an optional TURN server URL, username, and credential in the app settings.
 
 ## Testing
 

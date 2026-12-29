@@ -54,15 +54,11 @@ export class HostSession {
     const lan = listLanAddresses();
     const lanIps = lan.map((item) => item.address);
     const lanPrimary = primaryLanIp();
-    const publicResult = await detectPublicIp();
-
     const fingerprint = certificate.fingerprint;
     const lanInvites = lanIps.map((ip) =>
       buildInviteUri({ host: ip, port: boundPort, roomCode, fingerprint }),
     );
-    const publicInvite = publicResult.ip
-      ? buildInviteUri({ host: publicResult.ip, port: boundPort, roomCode, fingerprint })
-      : null;
+    const publicInvite = null;
 
     const pendingUpnp: UpnpResult = {
       status: 'pending',
@@ -80,14 +76,29 @@ export class HostSession {
       port: boundPort,
       roomCode,
       fingerprint,
-      publicIp: publicResult.ip,
-      publicIpProvider: publicResult.provider,
+      publicIp: null,
+      publicIpProvider: null,
       lanIps,
       primaryLanIp: lanPrimary,
       publicInvite,
       lanInvites,
       upnp: pendingUpnp,
     };
+
+    void detectPublicIp().then((publicResult) => {
+      if (!this.network || !publicResult.ip) return;
+      this.network = {
+        ...this.network,
+        publicIp: publicResult.ip,
+        publicIpProvider: publicResult.provider,
+        publicInvite: buildInviteUri({
+          host: publicResult.ip,
+          port: boundPort,
+          roomCode,
+          fingerprint,
+        }),
+      };
+    });
 
     return { hostToken, certificate, network: this.network };
   }
@@ -105,7 +116,6 @@ export class HostSession {
     if (this.mapper && this.network) {
       try {
         await this.mapper.unmapTcp(this.network.port);
-        await this.mapper.unmapUdp(this.network.port);
       } catch {
         // Mapping cleanup is best-effort.
       }

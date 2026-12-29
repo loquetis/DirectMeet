@@ -29,7 +29,7 @@ interface PeerEntry {
   fileChannel: RTCDataChannel | null;
 }
 
-const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
 
 export function negotiatedTransceivers(pc: RTCPeerConnection): RTCRtpTransceiver[] {
   return pc.getTransceivers().filter((transceiver) => transceiver.mid != null && transceiver.direction !== 'stopped');
@@ -60,7 +60,25 @@ export class MeshManager {
   private localAudio: MediaStreamTrack | null = null;
   private localVideo: MediaStreamTrack | null = null;
   private localScreen: MediaStreamTrack | null = null;
+  private localScreenStream: MediaStream | null = null;
+  private remoteScreenStreamIds = new Map<string, string>();
+  private iceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
   private selfId = '';
+
+  setIceServers(servers: RTCIceServer[]): void {
+    this.iceServers = servers.length > 0 ? servers : DEFAULT_ICE_SERVERS;
+  }
+
+  setRemoteScreenStreamId(participantId: string, streamId: string | null): void {
+    if (streamId) this.remoteScreenStreamIds.set(participantId, streamId);
+    else this.remoteScreenStreamIds.delete(participantId);
+    const peer = this.peers.get(participantId);
+    if (peer) this.routeExistingTracks(peer);
+  }
+
+  getLocalScreenStreamId(): string | null {
+    return this.localScreenStream?.id ?? null;
+  }
 
   constructor(private readonly callbacks: MeshCallbacks) {}
 
@@ -78,11 +96,12 @@ export class MeshManager {
 
   async setScreenTrack(track: MediaStreamTrack | null): Promise<void> {
     this.localScreen = track;
+    this.localScreenStream = track ? new MediaStream([track]) : null;
     for (const [id, peer] of this.peers) {
       if (peer.screenSender) {
         await peer.screenSender.replaceTrack(track);
-      } else if (track) {
-        peer.screenSender = peer.pc.addTrack(track);
+      } else if (track && this.localScreenStream) {
+        peer.screenSender = peer.pc.addTrack(track, this.localScreenStream);
         peer.screenTransceiver =
           peer.pc.getTransceivers().find((transceiver) => transceiver.sender === peer.screenSender) ?? null;
       }
@@ -182,7 +201,7 @@ export class MeshManager {
     const existing = this.peers.get(participantId);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const cameraStream = new MediaStream();
     const screenStream = new MediaStream();
     const polite = this.selfId > participantId;
@@ -238,7 +257,7 @@ export class MeshManager {
     };
 
     pc.ontrack = (event) => {
-      this.routeTrack(entry, event.track, event.transceiver);
+      this.routeTrack(entry, event.track, event.transceiver, event.streams);
       event.track.onunmute = () => {
         this.callbacks.onRemoteMedia({
           participantId,
@@ -372,13 +391,25 @@ export class MeshManager {
   private routeExistingTracks(peer: PeerEntry): void {
     for (const transceiver of negotiatedTransceivers(peer.pc)) {
       const track = transceiver.receiver.track;
-      if (track) this.routeTrack(peer, track, transceiver);
+      if (track) this.routeTrack(peer, track, transceiver, []);
     }
   }
 
-  private routeTrack(peer: PeerEntry, track: MediaStreamTrack, transceiver: RTCRtpTransceiver): void {
-    const videos = videoTransceiversOf(peer.pc);
-    const screen = isScreenTransceiver(transceiver, peer.screenTransceiver, videos);
+  private routeTrack(
+    peer: PeerEntry,
+    track: MediaStreamTrack,
+    transceiver: RTCRtpTransceiver,
+    streams: readonly MediaStream[],
+  ): void {
+    const participantId = [...this.peers.entries()].find(([, entry]) => entry === peer)?.[0];
+    const announced = participantId ? this.remoteScreenStreamIds.get(participantId) : undefined;
+    const screenByStream = Boolean(announced && streams.some((stream) => stream.id === announced));
+    if (screenByStream) peer.screenTransceiver = transceiver;
+    const screen =
+      track.kind === 'video' &&
+      (screenByStream ||
+        transceiver === peer.screenTransceiver ||
+        (!announced && isScreenTransceiver(transceiver, peer.screenTransceiver, videoTransceiversOf(peer.pc))));
     const target = track.kind === 'video' && screen ? peer.screenStream : peer.cameraStream;
     const other = target === peer.screenStream ? peer.cameraStream : peer.screenStream;
     if (other.getTracks().includes(track)) {
@@ -387,7 +418,6 @@ export class MeshManager {
     if (!target.getTracks().includes(track)) {
       target.addTrack(track);
     }
-    const participantId = [...this.peers.entries()].find(([, entry]) => entry === peer)?.[0];
     if (!participantId) return;
     this.callbacks.onRemoteMedia({
       participantId,

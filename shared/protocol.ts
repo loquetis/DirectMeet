@@ -46,7 +46,7 @@ export interface RTCIceCandidateInitLike {
 }
 
 export type ClientMessage =
-  | { type: 'join'; roomCode: string; displayName: string; hostToken?: string }
+  | { type: 'join'; roomCode: string; displayName: string; hostToken?: string; sessionId?: string }
   | { type: 'lobby-allow'; guestId: string }
   | { type: 'lobby-deny'; guestId: string; reason?: string }
   | { type: 'kick'; participantId: string }
@@ -63,6 +63,7 @@ export type ClientMessage =
   | { type: 'file-complete'; fileId: string; to: string; sha256: string }
   | { type: 'file-fail'; fileId: string; to?: string; reason: string }
   | { type: 'media-state'; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
+  | { type: 'media-map'; screenStreamId: string | null }
   | { type: 'leave' };
 
 export type ServerMessage =
@@ -93,6 +94,7 @@ export type ServerMessage =
   | { type: 'file-complete'; from: string; fileId: string; sha256: string }
   | { type: 'file-fail'; from: string; fileId: string; reason: string }
   | { type: 'media-state'; participantId: string; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
+  | { type: 'media-map'; participantId: string; screenStreamId: string | null }
   | { type: 'host-ended'; reason: string }
   | { type: 'error'; code: string; message: string };
 

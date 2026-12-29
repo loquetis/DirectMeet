@@ -125,6 +125,8 @@ export class FileSession {
     }
     const frame = decodeFileChunk(data);
     if (!frame) return;
+    const incoming = this.incoming.get(frame.fileId);
+    if (!incoming || incoming.from !== from) return;
     void this.writeIncomingChunk(frame.fileId, frame.index, frame.payload, from);
   }
 
@@ -132,6 +134,7 @@ export class FileSession {
     switch (message.type) {
       case 'file-offer':
         if (message.from === this.selfId()) return;
+        if (this.incoming.has(message.file.id) && this.incoming.get(message.file.id)?.from !== message.from) return;
         this.incoming.set(message.file.id, {
           meta: message.file,
           from: message.from,

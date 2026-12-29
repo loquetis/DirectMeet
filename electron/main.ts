@@ -27,6 +27,7 @@ const hostSession = new HostSession();
 const fileStore = new FileStore();
 let signalingSocket: WebSocket | null = null;
 let pendingProtocolInvite: string | null = null;
+const clientSessionId = `sess-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 
 function emit(event: MainToRendererEvent): void {
   mainWindow?.webContents.send('directmeet:event', event);
@@ -98,15 +99,14 @@ function createWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
+    if (isAllowedExternalUrl(url)) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const allowed = isDev && process.env.VITE_DEV_SERVER_URL && url.startsWith(process.env.VITE_DEV_SERVER_URL);
-    if (!allowed && !url.startsWith('file://')) {
+    if (!isAppNavigation(url)) {
       event.preventDefault();
     }
   });
@@ -148,6 +148,7 @@ function registerIpc(): void {
         roomCode: started.network.roomCode,
         displayName,
         hostToken: started.hostToken,
+        sessionId: `host-${started.hostToken.slice(0, 16)}`,
       } satisfies ClientMessage),
     );
 
@@ -157,6 +158,13 @@ function registerIpc(): void {
         emit({ type: 'host-network', network: hostSession.network });
       }
     });
+    const publicIpTimer = setInterval(() => {
+      if (hostSession.network?.publicIp) {
+        emit({ type: 'host-network', network: hostSession.network });
+        clearInterval(publicIpTimer);
+      }
+    }, 500);
+    setTimeout(() => clearInterval(publicIpTimer), 8000);
 
     return {
       hostToken: started.hostToken,
@@ -199,9 +207,10 @@ function registerIpc(): void {
       socket.send(
         JSON.stringify({
           type: 'join',
-          roomCode,
-          displayName,
-        } satisfies ClientMessage),
+        roomCode,
+        displayName,
+        sessionId: clientSessionId,
+      } satisfies ClientMessage),
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -261,7 +270,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('shell:open', async (_event, url: string) => {
-    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+    if (typeof url === 'string' && isAllowedExternalUrl(url)) {
       await shell.openExternal(url);
     }
   });
@@ -292,6 +301,29 @@ function configurePermissions(): void {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
     return permission === 'media' || permission === 'fullscreen' || String(permission) === 'display-capture';
   });
+}
+
+function isAllowedExternalUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isAppNavigation(url: string): boolean {
+  if (isDev && process.env.VITE_DEV_SERVER_URL && url.startsWith(process.env.VITE_DEV_SERVER_URL)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'file:') return false;
+    const appIndex = path.join(__dirname, '../dist/index.html');
+    return path.normalize(decodeURIComponent(parsed.pathname)) === path.normalize(appIndex);
+  } catch {
+    return false;
+  }
 }
 
 function extractInviteFromArgv(argv: string[]): string | null {

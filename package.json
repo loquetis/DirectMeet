@@ -1,6 +1,6 @@
 {
   "name": "directmeet",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Self-hosted peer-to-peer video meetings, screen sharing, and chat for Windows and macOS. No cloud server required.",
   "author": "DirectMeet",
   "license": "MIT",
@@ -23,7 +23,6 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
-    "nat-api": "0.3.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "selfsigned": "2.4.1",
@@ -37,8 +36,8 @@
     "@types/ws": "^8.5.13",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
-    "electron": "^33.3.1",
-    "electron-builder": "^25.1.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.24.2",
     "jsdom": "^25.0.1",
     "typescript": "^5.7.2",

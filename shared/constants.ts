@@ -1,5 +1,15 @@
 export const APP_NAME = 'DirectMeet';
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
+export const WS_MAX_PAYLOAD_PREJOIN_BYTES = 8 * 1024;
+// Relay chunks are 64 KiB of file bytes, about 88 KiB after base64, plus JSON framing.
+// 256 KiB leaves room for that frame without accepting multi-megabyte messages.
+export const WS_MAX_PAYLOAD_JOINED_BYTES = 256 * 1024;
+export const MAX_PENDING_GUESTS = 24;
+export const MAX_CONNECTIONS_PER_IP = 6;
+export const JOIN_TIMEOUT_MS = 20_000;
+export const MAX_MESSAGES_PER_SECOND = 40;
+export const MAX_JOINS_PER_MINUTE = 8;
+export const MAX_CONCURRENT_TRANSFERS_PER_GUEST = 2;
 export const PROTOCOL_SCHEME = 'directmeet';
 export const DEFAULT_SIGNALING_PORT = 47821;
 export const ROOM_CODE_LENGTH = 6;
