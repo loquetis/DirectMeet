@@ -1,3 +1,4 @@
+import { FILE_CHANNEL_LABEL } from '../../shared/fileTransfer';
 import type { ParticipantInfo, SignalData } from '../../shared/protocol';
 
 export interface RemotePeerMedia {
@@ -10,6 +11,7 @@ export interface MeshCallbacks {
   sendSignal: (to: string, data: SignalData) => void;
   onRemoteMedia: (media: RemotePeerMedia) => void;
   onPeerClosed: (participantId: string) => void;
+  onFileChannel?: (participantId: string, channel: RTCDataChannel) => void;
 }
 
 interface PeerEntry {
@@ -24,6 +26,7 @@ interface PeerEntry {
   videoSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
   screenTransceiver: RTCRtpTransceiver | null;
+  fileChannel: RTCDataChannel | null;
 }
 
 const ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
@@ -92,8 +95,26 @@ export class MeshManager {
     const peer = this.ensurePeer(participant.id);
     if (initiate) {
       this.prepareOfferMedia(peer);
+      this.ensureFileChannel(participant.id, peer);
       await this.negotiate(participant.id);
     }
+  }
+
+  getFileChannel(participantId: string): RTCDataChannel | null {
+    const channel = this.peers.get(participantId)?.fileChannel ?? null;
+    return channel && channel.readyState === 'open' ? channel : null;
+  }
+
+  async waitForFileChannel(participantId: string, timeoutMs = 2500): Promise<RTCDataChannel | null> {
+    const existing = this.getFileChannel(participantId);
+    if (existing) return existing;
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const channel = this.getFileChannel(participantId);
+      if (channel) return channel;
+    }
+    return this.getFileChannel(participantId);
   }
 
   async handleSignal(from: string, data: SignalData): Promise<void> {
@@ -178,6 +199,13 @@ export class MeshManager {
       videoSender: null,
       screenSender: null,
       screenTransceiver: null,
+      fileChannel: null,
+    };
+
+    pc.ondatachannel = (event) => {
+      if (event.channel.label === FILE_CHANNEL_LABEL) {
+        this.bindFileChannel(participantId, entry, event.channel);
+      }
     };
 
     // addTrack() transceivers are reused when answering a remote offer.
@@ -237,6 +265,20 @@ export class MeshManager {
 
     this.peers.set(participantId, entry);
     return entry;
+  }
+
+  private ensureFileChannel(participantId: string, peer: PeerEntry): void {
+    if (peer.fileChannel && peer.fileChannel.readyState !== 'closed') return;
+    const channel = peer.pc.createDataChannel(FILE_CHANNEL_LABEL, { ordered: true });
+    this.bindFileChannel(participantId, peer, channel);
+  }
+
+  private bindFileChannel(participantId: string, peer: PeerEntry, channel: RTCDataChannel): void {
+    channel.binaryType = 'arraybuffer';
+    peer.fileChannel = channel;
+    const notify = () => this.callbacks.onFileChannel?.(participantId, channel);
+    if (channel.readyState === 'open') notify();
+    else channel.addEventListener('open', notify);
   }
 
   private prepareOfferMedia(peer: PeerEntry): void {

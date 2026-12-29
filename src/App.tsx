@@ -3,7 +3,7 @@ import { DEFAULT_SIGNALING_PORT } from '../shared/constants';
 import { formatFingerprint } from '../shared/fingerprint';
 import type { DesktopSourceDto, HostNetworkDto } from '../shared/ipc';
 import { parseInviteUri, tryParseInviteUri } from '../shared/invite';
-import type { ChatFileInfo, ChatPayload, ParticipantInfo, PendingGuest, ServerMessage } from '../shared/protocol';
+import type { ChatPayload, ParticipantInfo, PendingGuest, ServerMessage } from '../shared/protocol';
 import { ChatPanel } from './components/ChatPanel';
 import { InvitePopover } from './components/InvitePopover';
 import { ParticipantsPanel } from './components/ParticipantsPanel';
@@ -11,9 +11,10 @@ import { ScreenSharePicker } from './components/ScreenSharePicker';
 import { VideoTile } from './components/VideoTile';
 import { ActiveSpeakerMonitor } from './media/activeSpeaker';
 import { BackgroundBlurProcessor, BLUR_LEVELS, type BlurLevel } from './media/backgroundBlur';
-import { assembleFile, decodeChunk, describeLocalFile, downloadBlob, readFileChunk } from './media/chatFiles';
+import { FileSession, type TransferView } from './media/fileSession';
 import { listDevices, openLocalMedia, openScreenShare, stopStream, type DeviceLists } from './media/devices';
 import { MeshManager, type RemotePeerMedia } from './webrtc/mesh';
+import { APP_VERSION } from '../shared/constants';
 
 type Screen = 'home' | 'prejoin' | 'waiting' | 'meeting' | 'ended';
 type Intent = 'host' | 'join';
@@ -80,7 +81,7 @@ export default function App() {
   const [blurLevel, setBlurLevel] = useState<BlurLevel>('off');
   const [blurNotice, setBlurNotice] = useState<string | null>(null);
   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
-  const [fileReady, setFileReady] = useState<Record<string, boolean>>({});
+  const [transfers, setTransfers] = useState<TransferView[]>([]);
 
   const meshRef = useRef<MeshManager | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -92,8 +93,7 @@ export default function App() {
   const blurRef = useRef<BackgroundBlurProcessor | null>(null);
   const outgoingVideoRef = useRef<MediaStreamTrack | null>(null);
   const previewStreamRef = useRef<MediaStream | null>(null);
-  const incomingFilesRef = useRef<Map<string, { meta: ChatFileInfo; chunks: Map<number, Uint8Array> }>>(new Map());
-  const fileBlobsRef = useRef<Map<string, Blob>>(new Map());
+  const fileSessionRef = useRef<FileSession | null>(null);
   const messageQueueRef = useRef(Promise.resolve());
   const blurLevelRef = useRef<BlurLevel>('off');
   blurLevelRef.current = blurLevel;
@@ -206,9 +206,9 @@ export default function App() {
     outgoingVideoRef.current = null;
     previewStreamRef.current = null;
     setPreviewStream(null);
-    incomingFilesRef.current.clear();
-    fileBlobsRef.current.clear();
-    setFileReady({});
+    await fileSessionRef.current?.cleanup();
+    fileSessionRef.current = null;
+    setTransfers([]);
     setRemoteMedia({});
     setParticipants([]);
     setPending([]);
@@ -241,6 +241,11 @@ export default function App() {
           const next = { ...current };
           delete next[participantId];
           return next;
+        });
+      },
+      onFileChannel: (_participantId, channel) => {
+        channel.addEventListener('message', (event) => {
+          fileSessionRef.current?.handleChannelMessage(_participantId, event.data as ArrayBuffer | string);
         });
       },
     });
@@ -289,6 +294,15 @@ export default function App() {
           setStatus('Connected');
           const mesh = ensureMesh();
           mesh.setSelfId(message.self.id);
+          if (!fileSessionRef.current) {
+            fileSessionRef.current = new FileSession(
+              api,
+              () => selfIdRef.current,
+              () => setTransfers(fileSessionRef.current?.snapshot() ?? []),
+              (messageText) => setError(messageText),
+            );
+          }
+          fileSessionRef.current.setMesh(mesh);
           applyLocalTracksToMesh();
           if (localStreamRef.current) {
             speakerRef.current?.watch(message.self.id, localStreamRef.current);
@@ -314,6 +328,7 @@ export default function App() {
         case 'participant-left':
           setParticipants((current) => current.filter((person) => person.id !== message.participantId));
           meshRef.current?.closePeer(message.participantId);
+          await fileSessionRef.current?.handleServerMessage(message);
           break;
         case 'kicked':
           setEndedReason(message.reason);
@@ -332,28 +347,7 @@ export default function App() {
             setUnread((count) => count + 1);
           }
           break;
-        case 'file-start':
-          incomingFilesRef.current.set(message.file.id, { meta: message.file, chunks: new Map() });
-          break;
-        case 'file-chunk': {
-          const transfer = incomingFilesRef.current.get(message.fileId);
-          if (transfer) {
-            transfer.chunks.set(message.index, decodeChunk(message.data));
-          }
-          break;
-        }
-        case 'file-end': {
-          const transfer = incomingFilesRef.current.get(message.file.id);
-          if (transfer) {
-            try {
-              const blob = assembleFile(transfer.chunks, message.file.chunkCount, message.file.mime);
-              fileBlobsRef.current.set(message.file.id, blob);
-              setFileReady((current) => ({ ...current, [message.file.id]: true }));
-            } catch {
-              setError('A shared file could not be assembled.');
-            }
-            incomingFilesRef.current.delete(message.file.id);
-          }
+        case 'file-offer':
           setChat((current) =>
             current.some((item) => item.id === message.file.id)
               ? current
@@ -372,8 +366,18 @@ export default function App() {
           if (!chatOpenRef.current && message.from !== selfIdRef.current) {
             setUnread((count) => count + 1);
           }
+          await fileSessionRef.current?.handleServerMessage(message);
           break;
-        }
+        case 'file-accept':
+        case 'file-decline':
+        case 'file-cancel':
+        case 'file-resume':
+        case 'file-relay-chunk':
+        case 'file-relay-ack':
+        case 'file-complete':
+        case 'file-fail':
+          await fileSessionRef.current?.handleServerMessage(message);
+          break;
         case 'media-state':
           setParticipants((current) =>
             current.map((person) =>
@@ -578,15 +582,16 @@ export default function App() {
 
   const sendChatFile = async (file: File) => {
     try {
-      const meta = describeLocalFile(file);
-      await api.send({ type: 'file-start', file: meta });
-      for (let index = 0; index < meta.chunkCount; index += 1) {
-        const data = await readFileChunk(file, index);
-        await api.send({ type: 'file-chunk', fileId: meta.id, index, data });
+      if (!fileSessionRef.current) {
+        fileSessionRef.current = new FileSession(
+          api,
+          () => selfIdRef.current,
+          () => setTransfers(fileSessionRef.current?.snapshot() ?? []),
+          (messageText) => setError(messageText),
+        );
+        fileSessionRef.current.setMesh(meshRef.current);
       }
-      fileBlobsRef.current.set(meta.id, file);
-      setFileReady((current) => ({ ...current, [meta.id]: true }));
-      await api.send({ type: 'file-end', fileId: meta.id });
+      await fileSessionRef.current.offerFile(file);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send that file');
     }
@@ -667,7 +672,7 @@ export default function App() {
               <div className="brand-mark">DM</div>
               <div>
                 <h1>DirectMeet</h1>
-                <div className="muted">Self-hosted meetings. No cloud server.</div>
+                <div className="muted">Self-hosted meetings. No cloud server. Version {APP_VERSION}</div>
               </div>
             </div>
             <p className="lede">
@@ -924,13 +929,13 @@ export default function App() {
               <ChatPanel
                 messages={chat}
                 selfId={self?.id ?? ''}
-                fileReady={fileReady}
+                transfers={transfers}
                 onSend={(text) => void api.send({ type: 'chat', text })}
                 onSendFile={(file) => void sendChatFile(file)}
-                onSaveFile={(fileId, fileName) => {
-                  const blob = fileBlobsRef.current.get(fileId);
-                  if (blob) downloadBlob(blob, fileName);
-                }}
+                onAcceptFile={(fileId, from) => void fileSessionRef.current?.accept(fileId, from)}
+                onDeclineFile={(fileId, from) => void fileSessionRef.current?.decline(fileId, from)}
+                onCancelFile={(fileId) => void fileSessionRef.current?.cancel(fileId)}
+                onSaveFile={(fileId, fileName) => void fileSessionRef.current?.save(fileId, fileName)}
                 onCopy={(text) => void copyText(text)}
                 onOpenLink={(url) => void api.openExternal(url)}
               />

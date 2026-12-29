@@ -61,5 +61,10 @@ export interface DirectMeetApi {
   getNetworkInfo: () => Promise<HostNetworkDto | null>;
   copyText: (text: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  fileTempCreate: (fileId: string) => Promise<void>;
+  fileTempWrite: (fileId: string, chunk: Uint8Array) => Promise<number>;
+  fileTempFinish: (fileId: string) => Promise<{ sha256: string; size: number }>;
+  fileTempDelete: (fileId: string) => Promise<void>;
+  fileSave: (fileId: string, fileName: string) => Promise<string | null>;
   onEvent: (listener: (event: MainToRendererEvent) => void) => () => void;
 }
