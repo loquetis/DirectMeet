@@ -2,7 +2,18 @@ import { randomUUID } from 'node:crypto';
 import https from 'node:https';
 import { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { MAX_PARTICIPANTS } from '../../shared/constants';
+import {
+  JOIN_TIMEOUT_MS,
+  MAX_CONCURRENT_TRANSFERS_PER_GUEST,
+  MAX_CONNECTIONS_PER_IP,
+  MAX_JOINS_PER_MINUTE,
+  MAX_MESSAGES_PER_SECOND,
+  MAX_PARTICIPANTS,
+  MAX_PENDING_GUESTS,
+  WS_MAX_PAYLOAD_JOINED_BYTES,
+  WS_MAX_PAYLOAD_PREJOIN_BYTES,
+} from '../../shared/constants';
+import { parseClientMessage } from '../../shared/messageSchema';
 import { isValidRoomCode, normalizeRoomCode } from '../../shared/invite';
 import type {
   ChatFileInfo,
@@ -47,6 +58,11 @@ interface ClientRecord {
   audioEnabled: boolean;
   videoEnabled: boolean;
   screenSharing: boolean;
+  requestedAt: number;
+  screenStreamId: string | null;
+  sessionId: string | null;
+  messageWindowStart: number;
+  messageCount: number;
 }
 
 function clientIp(socket: WebSocket, reqIp?: string): string {
@@ -67,6 +83,11 @@ export class SignalingServer {
   private hostId: string | null = null;
   private locked = false;
   private chatHistory: ChatPayload[] = [];
+  private connectionsByIp = new Map<string, number>();
+  private joinAttempts = new Map<string, number[]>();
+  private kickedSessions = new Set<string>();
+  private fileOwners = new Map<string, string>();
+  private activeTransfers = new Map<string, Set<string>>();
   boundPort = 0;
 
   constructor(options: SignalingServerOptions) {
@@ -93,7 +114,7 @@ export class SignalingServer {
       id: guest.id,
       displayName: guest.displayName,
       ip: guest.ip,
-      requestedAt: Date.now(),
+      requestedAt: guest.requestedAt,
     }));
   }
 
@@ -111,7 +132,7 @@ export class SignalingServer {
       cert: this.tls.cert,
     });
 
-    this.wss = new WebSocketServer({ server: this.httpsServer });
+    this.wss = new WebSocketServer({ server: this.httpsServer, maxPayload: WS_MAX_PAYLOAD_JOINED_BYTES });
     this.wss.on('connection', (socket, request) => {
       this.handleConnection(socket, request.socket.remoteAddress);
     });
@@ -136,6 +157,11 @@ export class SignalingServer {
     this.hostId = null;
     this.locked = false;
     this.chatHistory = [];
+    this.connectionsByIp.clear();
+    this.joinAttempts.clear();
+    this.kickedSessions.clear();
+    this.fileOwners.clear();
+    this.activeTransfers.clear();
 
     await new Promise<void>((resolve) => {
       if (this.wss) {
@@ -158,29 +184,76 @@ export class SignalingServer {
   }
 
   private handleConnection(socket: WebSocket, remoteAddress?: string): void {
+    const ip = clientIp(socket, remoteAddress);
+    const ipCount = this.connectionsByIp.get(ip) ?? 0;
+    if (ipCount >= MAX_CONNECTIONS_PER_IP) {
+      socket.close();
+      return;
+    }
+    this.connectionsByIp.set(ip, ipCount + 1);
+
     const id = randomUUID();
     const record: ClientRecord = {
       id,
       socket,
-      ip: clientIp(socket, remoteAddress),
+      ip,
       displayName: '',
       role: null,
       admitted: false,
       audioEnabled: true,
       videoEnabled: true,
       screenSharing: false,
+      requestedAt: 0,
+      screenStreamId: null,
+      sessionId: null,
+      messageWindowStart: Date.now(),
+      messageCount: 0,
     };
     this.clients.set(id, record);
     this.send(socket, { type: 'hello', clientId: id });
 
+    const joinTimer = setTimeout(() => {
+      if (!record.role && this.clients.has(record.id)) {
+        this.send(socket, { type: 'error', code: 'join-timeout', message: 'Join timed out.' });
+        socket.close();
+      }
+    }, JOIN_TIMEOUT_MS);
+
     socket.on('message', (raw) => {
-      this.handleRawMessage(record, raw.toString());
+      try {
+        this.handleRawMessage(record, raw.toString());
+      } catch (error) {
+        console.error('Signaling message failed', error);
+        socket.close();
+      }
     });
-    socket.on('close', () => this.handleDisconnect(record));
-    socket.on('error', () => this.handleDisconnect(record));
+    socket.on('close', () => {
+      clearTimeout(joinTimer);
+      this.handleDisconnect(record);
+    });
+    socket.on('error', () => {
+      clearTimeout(joinTimer);
+      this.handleDisconnect(record);
+    });
   }
 
   private handleRawMessage(client: ClientRecord, raw: string): void {
+    const limit = client.role ? WS_MAX_PAYLOAD_JOINED_BYTES : WS_MAX_PAYLOAD_PREJOIN_BYTES;
+    if (raw.length > limit) {
+      client.socket.close();
+      return;
+    }
+    const now = Date.now();
+    if (now - client.messageWindowStart > 1000) {
+      client.messageWindowStart = now;
+      client.messageCount = 0;
+    }
+    client.messageCount += 1;
+    if (client.messageCount > MAX_MESSAGES_PER_SECOND) {
+      client.socket.close();
+      return;
+    }
+
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -188,11 +261,17 @@ export class SignalingServer {
       this.send(client.socket, { type: 'error', code: 'bad-json', message: 'Messages must be JSON.' });
       return;
     }
-    if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+    const message = parseClientMessage(parsed);
+    if (!message) {
       this.send(client.socket, { type: 'error', code: 'bad-message', message: 'Malformed signaling message.' });
       return;
     }
-    this.handleMessage(client, parsed as ClientMessage);
+    try {
+      this.handleMessage(client, message);
+    } catch (error) {
+      console.error('Signaling handler failed', error);
+      client.socket.close();
+    }
   }
 
   private handleMessage(client: ClientRecord, message: ClientMessage): void {
@@ -240,7 +319,7 @@ export class SignalingServer {
         this.relayTargeted(client, message.to, { type: 'file-relay-ack', from: client.id, fileId: message.fileId, index: message.index });
         break;
       case 'file-complete':
-        if (isSha256Hex(message.sha256)) {
+        if (isSha256Hex(message.sha256) && this.fileOwners.get(message.fileId) === client.id) {
           this.relayTargeted(client, message.to, { type: 'file-complete', from: client.id, fileId: message.fileId, sha256: message.sha256 });
         }
         break;
@@ -249,6 +328,9 @@ export class SignalingServer {
         break;
       case 'media-state':
         this.handleMediaState(client, message);
+        break;
+      case 'media-map':
+        this.handleMediaMap(client, message.screenStreamId);
         break;
       case 'leave':
         client.socket.close();
@@ -275,6 +357,15 @@ export class SignalingServer {
       return;
     }
 
+    const attempts = (this.joinAttempts.get(client.ip) ?? []).filter((stamp) => Date.now() - stamp < 60_000);
+    attempts.push(Date.now());
+    this.joinAttempts.set(client.ip, attempts);
+    if (attempts.length > MAX_JOINS_PER_MINUTE) {
+      this.send(client.socket, { type: 'error', code: 'rate-limited', message: 'Too many join attempts.' });
+      client.socket.close();
+      return;
+    }
+
     client.displayName = displayName;
     const isHost = Boolean(message.hostToken && message.hostToken === this.hostToken);
 
@@ -292,8 +383,21 @@ export class SignalingServer {
       return;
     }
 
+    client.sessionId = message.sessionId ?? null;
+    if (client.sessionId && this.kickedSessions.has(client.sessionId)) {
+      this.send(client.socket, { type: 'denied', reason: 'You were removed from this meeting and cannot rejoin yet.' });
+      client.socket.close();
+      return;
+    }
+
     if (this.locked) {
       this.send(client.socket, { type: 'denied', reason: 'This meeting is locked. New guests cannot join.' });
+      client.socket.close();
+      return;
+    }
+
+    if (this.pending.size >= MAX_PENDING_GUESTS) {
+      this.send(client.socket, { type: 'denied', reason: 'The waiting room is full.' });
       client.socket.close();
       return;
     }
@@ -313,6 +417,7 @@ export class SignalingServer {
 
     client.role = 'guest';
     client.admitted = false;
+    client.requestedAt = Date.now();
     this.pending.set(client.id, client);
     const hostName = this.clients.get(this.hostId)?.displayName ?? 'Host';
     this.send(client.socket, { type: 'lobby-waiting', roomCode: this.roomCode, hostName });
@@ -349,6 +454,7 @@ export class SignalingServer {
     if (participantId === this.hostId) return;
     const participant = this.clients.get(participantId);
     if (!participant || !participant.admitted) return;
+    if (participant.sessionId) this.kickedSessions.add(participant.sessionId);
     this.send(participant.socket, { type: 'kicked', reason: 'The host removed you from the meeting.' });
     participant.socket.close();
   }
@@ -375,6 +481,15 @@ export class SignalingServer {
     }
     for (const message of this.chatHistory) {
       this.send(client.socket, { type: 'chat', message });
+    }
+    for (const other of this.clients.values()) {
+      if (other.admitted && other.screenStreamId) {
+        this.send(client.socket, {
+          type: 'media-map',
+          participantId: other.id,
+          screenStreamId: other.screenStreamId,
+        });
+      }
     }
   }
 
@@ -407,7 +522,12 @@ export class SignalingServer {
     const name = sanitizeFileName(file?.name ?? '');
     const size = Number(file?.size);
     const mime = typeof file?.mime === 'string' ? file.mime.slice(0, 120) : 'application/octet-stream';
-    const id = typeof file?.id === 'string' ? file.id : '';
+    const requestedId = typeof file?.id === 'string' ? file.id : '';
+    if (requestedId && this.fileOwners.has(requestedId)) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'That file ID is already in use.' });
+      return;
+    }
+    const id = requestedId && requestedId.length >= 8 ? requestedId : randomUUID();
     const meta: ChatFileInfo = {
       id,
       name,
@@ -419,6 +539,14 @@ export class SignalingServer {
       this.send(client.socket, { type: 'error', code: 'bad-file', message: 'That file cannot be shared.' });
       return;
     }
+    const active = this.activeTransfers.get(client.id) ?? new Set<string>();
+    if (active.size >= MAX_CONCURRENT_TRANSFERS_PER_GUEST) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'Too many files are already being shared.' });
+      return;
+    }
+    active.add(id);
+    this.activeTransfers.set(client.id, active);
+    this.fileOwners.set(id, client.id);
     const ts = Date.now();
     const payload: ChatPayload = {
       id: meta.id,
@@ -438,6 +566,10 @@ export class SignalingServer {
     message: Extract<ClientMessage, { type: 'file-relay-chunk' }>,
   ): void {
     if (!client.admitted) return;
+    if (this.fileOwners.get(message.fileId) !== client.id) {
+      this.send(client.socket, { type: 'error', code: 'bad-file', message: 'Only the original sender can send this file.' });
+      return;
+    }
     if (!isValidRelayChunk(message.index, message.data, Number.MAX_SAFE_INTEGER)) {
       this.send(client.socket, { type: 'error', code: 'bad-file', message: 'A file chunk was rejected.' });
       return;
@@ -466,6 +598,12 @@ export class SignalingServer {
     this.broadcastAdmitted(message, client.id);
   }
 
+  private handleMediaMap(client: ClientRecord, screenStreamId: string | null): void {
+    if (!client.admitted) return;
+    client.screenStreamId = screenStreamId;
+    this.broadcastAdmitted({ type: 'media-map', participantId: client.id, screenStreamId }, client.id);
+  }
+
   private handleMediaState(
     client: ClientRecord,
     message: Extract<ClientMessage, { type: 'media-state' }>,
@@ -490,6 +628,15 @@ export class SignalingServer {
     if (!this.clients.has(client.id)) return;
     this.clients.delete(client.id);
     this.pending.delete(client.id);
+    const ipCount = this.connectionsByIp.get(client.ip) ?? 1;
+    if (ipCount <= 1) this.connectionsByIp.delete(client.ip);
+    else this.connectionsByIp.set(client.ip, ipCount - 1);
+    const owned = this.activeTransfers.get(client.id);
+    if (owned) {
+      for (const fileId of owned) this.fileOwners.delete(fileId);
+      this.activeTransfers.delete(client.id);
+    }
+    client.screenStreamId = null;
 
     if (client.id === this.hostId) {
       this.hostId = null;

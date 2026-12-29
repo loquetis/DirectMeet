@@ -19,11 +19,21 @@ export async function openLocalMedia(options: {
   audioEnabled: boolean;
   videoEnabled: boolean;
 }): Promise<MediaStream> {
+  if (!options.audioEnabled && !options.videoEnabled) {
+    return new MediaStream();
+  }
+
   const constraints: MediaStreamConstraints = {
-    audio: options.audioDeviceId ? { deviceId: { exact: options.audioDeviceId } } : true,
-    video: options.videoDeviceId
-      ? { deviceId: { exact: options.videoDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-      : { width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: options.audioEnabled
+      ? options.audioDeviceId
+        ? { deviceId: { exact: options.audioDeviceId } }
+        : true
+      : false,
+    video: options.videoEnabled
+      ? options.videoDeviceId
+        ? { deviceId: { exact: options.videoDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { width: { ideal: 1280 }, height: { ideal: 720 } }
+      : false,
   };
 
   try {
@@ -36,13 +46,24 @@ export async function openLocalMedia(options: {
     });
     return stream;
   } catch (error) {
+    if (options.audioEnabled && options.videoEnabled) {
+      try {
+        return await openLocalMedia({ ...options, videoEnabled: false });
+      } catch {
+        try {
+          return await openLocalMedia({ ...options, audioEnabled: false });
+        } catch {
+          return new MediaStream();
+        }
+      }
+    }
     const message = error instanceof Error ? error.message : String(error);
     const lowered = message.toLowerCase();
     if (lowered.includes('permission') || lowered.includes('notallowed')) {
-      throw new Error('Camera or microphone permission is required. Allow access and try again.');
+      throw new Error('Camera or microphone permission is required for the devices you turned on.');
     }
     if (lowered.includes('not found') || lowered.includes('requested device not found') || lowered.includes('notfound')) {
-      throw new Error('No camera or microphone was found. You can still join with devices turned off.');
+      return new MediaStream();
     }
     throw new Error(`Could not open camera/microphone: ${message}`);
   }

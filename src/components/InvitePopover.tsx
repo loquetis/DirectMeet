@@ -23,8 +23,7 @@ export function InvitePopover({ network, onCopy, onClose }: InvitePopoverProps) 
       </div>
       <div className="muted invite-fingerprint">Fingerprint {formatFingerprint(network.fingerprint)}</div>
       <div className={`badge ${upnpClass}`} style={{ marginBottom: 12 }}>
-        UPnP: {network.upnp.status} · TCP {network.port}
-        {network.upnp.mappedUdp ? ` · UDP ${network.port}` : ` · UDP ${network.port} may need manual forward`}
+        Port mapping: {network.upnp.status} · TCP {network.port} for signaling
       </div>
       <p className="muted">{network.upnp.message}</p>
       {network.publicInvite && (

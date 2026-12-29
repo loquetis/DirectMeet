@@ -85,28 +85,32 @@ export async function detectPublicIp(options?: {
   const fetchImpl = options?.fetchImpl ?? (globalThis.fetch as FetchLike);
   const providers = options?.providers ?? PUBLIC_IP_PROVIDERS;
   const timeoutMs = options?.timeoutMs ?? PUBLIC_IP_TIMEOUT_MS;
-  const attempts: PublicIpResult['attempts'] = [];
-
-  for (const provider of providers) {
-    try {
-      const response = await fetchWithTimeout(fetchImpl, provider.url, timeoutMs);
-      if (!response.ok) {
-        attempts.push({ provider: provider.name, ok: false, error: `HTTP ${response.status}` });
-        continue;
+  const attempts: PublicIpResult['attempts'] = await Promise.all(
+    providers.map(async (provider) => {
+      try {
+        const response = await fetchWithTimeout(fetchImpl, provider.url, timeoutMs);
+        if (!response.ok) {
+          return { provider: provider.name, ok: false, error: `HTTP ${response.status}` };
+        }
+        const body = await response.text();
+        const parsed = extractIp(provider.parse(body));
+        if (!parsed) {
+          return { provider: provider.name, ok: false, error: 'Response did not contain an IP address' };
+        }
+        return { provider: provider.name, ok: true, ip: parsed };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { provider: provider.name, ok: false, error: message };
       }
-      const body = await response.text();
-      const parsed = extractIp(provider.parse(body));
-      if (!parsed) {
-        attempts.push({ provider: provider.name, ok: false, error: 'Response did not contain an IP address' });
-        continue;
-      }
-      attempts.push({ provider: provider.name, ok: true });
-      return { ip: parsed, provider: provider.name, attempts };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      attempts.push({ provider: provider.name, ok: false, error: message });
-    }
-  }
+    }),
+  );
 
-  return { ip: null, provider: null, attempts };
+  const winner = attempts.find((attempt) => attempt.ok && 'ip' in attempt) as
+    | { provider: string; ok: true; ip: string }
+    | undefined;
+  return {
+    ip: winner?.ip ?? null,
+    provider: winner?.provider ?? null,
+    attempts: attempts.map(({ provider, ok, error }) => ({ provider, ok, error })),
+  };
 }

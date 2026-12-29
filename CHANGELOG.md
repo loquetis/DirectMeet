@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2
+
+- Validate every signaling message and keep the host running when a client sends malformed data.
+- Bound WebSocket payloads, waiting-room size, connections, join timeouts, and transfer ownership.
+- Reject reused file IDs and ignore file chunks from anyone except the original sender.
+- Join with microphone only, camera only, or neither, and add a device later.
+- Route screen share by a signaled stream ID so a missing camera cannot steal the screen track.
+- Fail closed on background-blur errors by sending a blurred fallback instead of raw camera video.
+- Map only the TCP signaling port, document STUN/IP lookups and optional TURN, and start hosting before the public IP lookup finishes.
+- Upgrade Electron and replace `nat-api`.
+
 ## 1.0.1
 
 - Removed the chat file size cap so meetings can share files of any size.

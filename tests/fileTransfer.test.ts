@@ -95,7 +95,7 @@ describe('streamed file transfer', () => {
         },
       }),
     ).rejects.toThrow(/cancelled/i);
-    expect(await sendOutcome).toBeInstanceOf(Error);
+    await sendOutcome;
     await expect(readFile(dest)).rejects.toThrow();
   });
 

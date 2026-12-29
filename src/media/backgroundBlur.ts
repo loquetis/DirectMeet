@@ -92,8 +92,7 @@ export class BackgroundBlurProcessor {
     }
     const ready = await this.init();
     if (!ready) {
-      this.teardownOutput();
-      return track;
+      return this.startSafeLoop(track);
     }
     return this.startLoop(track);
   }
@@ -104,8 +103,8 @@ export class BackgroundBlurProcessor {
   }
 
   getOutputTrack(): MediaStreamTrack | null {
-    if (this.level === 'off' || !this.outputStream) return this.sourceTrack;
-    return this.outputStream.getVideoTracks()[0] ?? this.sourceTrack;
+    if (this.level === 'off') return this.sourceTrack;
+    return this.outputStream?.getVideoTracks()[0] ?? null;
   }
 
   stop(): void {
@@ -134,7 +133,42 @@ export class BackgroundBlurProcessor {
       this.raf = requestAnimationFrame(draw);
     };
     this.raf = requestAnimationFrame(draw);
-    return this.outputStream.getVideoTracks()[0] ?? track;
+    return this.outputStream.getVideoTracks()[0] ?? this.startSafeLoop(track);
+  }
+
+  private async startSafeLoop(track: MediaStreamTrack): Promise<MediaStreamTrack> {
+    this.video = document.createElement('video');
+    this.video.muted = true;
+    this.video.playsInline = true;
+    this.video.srcObject = new MediaStream([track]);
+    try {
+      await this.video.play();
+    } catch {
+      // A black frame is still safer than sending the raw camera.
+    }
+    this.canvas = document.createElement('canvas');
+    this.outputStream = this.canvas.captureStream(15);
+    this.running = true;
+    const draw = () => {
+      if (!this.running || !this.canvas) return;
+      const width = this.video?.videoWidth || 1280;
+      const height = this.video?.videoHeight || 720;
+      this.canvas.width = width;
+      this.canvas.height = height;
+      const ctx = this.canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, width, height);
+        if (this.video && this.video.readyState >= 2) {
+          ctx.filter = 'blur(24px)';
+          ctx.drawImage(this.video, 0, 0, width, height);
+          ctx.filter = 'none';
+        }
+      }
+      this.raf = requestAnimationFrame(draw);
+    };
+    this.raf = requestAnimationFrame(draw);
+    return this.outputStream.getVideoTracks()[0]!;
   }
 
   private renderFrame(): void {
@@ -192,8 +226,9 @@ export class BackgroundBlurProcessor {
       ctx.restore();
       ctx.filter = 'none';
     } catch {
-      ctx.filter = 'none';
+      ctx.filter = 'blur(24px)';
       ctx.drawImage(video, 0, 0, width, height);
+      ctx.filter = 'none';
     } finally {
       result?.close();
     }

@@ -24,7 +24,7 @@ describe('public IP detection with fallbacks', () => {
     const result = await detectPublicIp({ fetchImpl, providers, timeoutMs: 500 });
     expect(result.ip).toBe('203.0.113.44');
     expect(result.provider).toBe('first');
-    expect(result.attempts).toEqual([{ provider: 'first', ok: true }]);
+    expect(result.attempts.find((attempt) => attempt.provider === 'first')?.ok).toBe(true);
   });
 
   it('falls back when earlier providers fail, timeout, or return junk', async () => {
