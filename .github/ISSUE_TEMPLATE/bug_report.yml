@@ -1,0 +1,81 @@
+name: Bug report
+description: Report a problem with DirectMeet meetings, media, chat, or packaging
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please fill in as much detail as you can.
+        Do **not** use this form for security vulnerabilities; see the [security policy](https://github.com/loquetis/DirectMeet/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: DirectMeet version
+      description: Shown on the home screen, or in package.json if you built from source.
+      placeholder: "1.0.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: OS / platform
+      description: Where did the bug happen?
+      options:
+        - Windows 10
+        - Windows 11
+        - macOS 12 or later
+        - Other (describe in logs / additional context)
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role in the meeting
+      options:
+        - Host
+        - Guest / joiner
+        - Both
+        - Not in a meeting (install, launch, packaging)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Walk through what you did, including host vs join, invite type (LAN / public IP / manual), and whether camera, mic, screen share, chat, or file transfer was involved.
+      placeholder: |
+        1. Start DirectMeet and choose Host Meeting
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / screenshots
+      description: Paste relevant logs, or drag and drop screenshots. Remove room codes, fingerprints, IP addresses, and other private meeting details if you can.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Network setup (same LAN vs WAN, UPnP, port forwarding), camera/mic devices, or anything else that might help.
+    validations:
+      required: false
