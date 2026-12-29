@@ -1,6 +1,6 @@
 {
   "name": "directmeet",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Self-hosted peer-to-peer video meetings, screen sharing, and chat for Windows and macOS. No cloud server required.",
   "author": "DirectMeet",
   "license": "MIT",

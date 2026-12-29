@@ -15,6 +15,7 @@ import { FileSession, type TransferView } from './media/fileSession';
 import { listDevices, openLocalMedia, openScreenShare, stopStream, type DeviceLists } from './media/devices';
 import { MeshManager, type RemotePeerMedia } from './webrtc/mesh';
 import { APP_VERSION } from '../shared/constants';
+import { buildIceServers } from '../shared/iceServers';
 
 type Screen = 'home' | 'prejoin' | 'waiting' | 'meeting' | 'ended';
 type Intent = 'host' | 'join';
@@ -28,6 +29,19 @@ interface JoinDraft {
 }
 
 const NAME_KEY = 'directmeet.displayName';
+const PUBLIC_SERVERS_KEY = 'directmeet.usePublicServers';
+
+function readUsePublicServers(): boolean {
+  return localStorage.getItem(PUBLIC_SERVERS_KEY) === 'true';
+}
+
+function currentIceServers() {
+  return buildIceServers(readUsePublicServers(), {
+    url: localStorage.getItem('directmeet.turnUrl') || '',
+    username: localStorage.getItem('directmeet.turnUser') || '',
+    credential: localStorage.getItem('directmeet.turnPass') || '',
+  });
+}
 
 function playLobbyChime(): void {
   const context = new AudioContext();
@@ -78,6 +92,8 @@ export default function App() {
   const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
   const [endedReason, setEndedReason] = useState('The meeting has ended.');
   const [copied, setCopied] = useState(false);
+  const [usePublicServers, setUsePublicServers] = useState(() => readUsePublicServers());
+  const [manualPublicHost, setManualPublicHost] = useState(() => localStorage.getItem('directmeet.manualPublicHost') || '');
   const [blurLevel, setBlurLevel] = useState<BlurLevel>('off');
   const [blurNotice, setBlurNotice] = useState<string | null>(null);
   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
@@ -230,9 +246,6 @@ export default function App() {
 
   const ensureMesh = useCallback(() => {
     if (meshRef.current) return meshRef.current;
-    const turnUrl = localStorage.getItem('directmeet.turnUrl') || '';
-    const turnUser = localStorage.getItem('directmeet.turnUser') || '';
-    const turnPass = localStorage.getItem('directmeet.turnPass') || '';
     const mesh = new MeshManager({
       sendSignal: (to, data) => {
         void api.send({ type: 'signal', to, data });
@@ -255,12 +268,7 @@ export default function App() {
         });
       },
     });
-    if (turnUrl) {
-      mesh.setIceServers([
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: turnUrl, username: turnUser, credential: turnPass },
-      ]);
-    }
+    mesh.setIceServers(currentIceServers());
     meshRef.current = mesh;
     speakerRef.current = new ActiveSpeakerMonitor(setActiveSpeaker);
     return mesh;
@@ -522,7 +530,7 @@ export default function App() {
         }
       }
       if (intent === 'host') {
-        const started = await api.hostStart(displayName.trim());
+        const started = await api.hostStart(displayName.trim(), usePublicServers);
         setNetwork(started.network);
         setPeopleOpen(true);
       } else {
@@ -705,6 +713,21 @@ export default function App() {
               share, and chat stay peer-to-peer.
             </p>
             {error && <div className="error-banner">{error}</div>}
+            <label className="field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={usePublicServers}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setUsePublicServers(next);
+                  localStorage.setItem(PUBLIC_SERVERS_KEY, String(next));
+                  meshRef.current?.setIceServers(currentIceServers());
+                  if (next) void api.lookupPublicIp().then((info) => info && setNetwork(info));
+                }}
+              />
+              Use public servers to find my public IP (STUN + IP lookup)
+            </label>
+            <p className="muted">Off by default. DirectMeet contacts Google STUN and public IP lookup services only when this is on. A custom TURN server below is used only if you fill it in.</p>
             <div className="field">
               <label>Optional TURN URL</label>
               <input
@@ -919,7 +942,23 @@ export default function App() {
               )}
             </div>
             {inviteOpen && network && (
-              <InvitePopover network={network} onCopy={(text) => void copyText(text)} onClose={() => setInviteOpen(false)} />
+              <InvitePopover
+                network={network}
+                usePublicServers={usePublicServers}
+                manualPublicHost={manualPublicHost}
+                onManualPublicHost={(value) => {
+                  setManualPublicHost(value);
+                  localStorage.setItem('directmeet.manualPublicHost', value);
+                }}
+                onTogglePublicServers={(next) => {
+                  setUsePublicServers(next);
+                  localStorage.setItem(PUBLIC_SERVERS_KEY, String(next));
+                  meshRef.current?.setIceServers(currentIceServers());
+                  if (next) void api.lookupPublicIp().then((info) => info && setNetwork(info));
+                }}
+                onCopy={(text) => void copyText(text)}
+                onClose={() => setInviteOpen(false)}
+              />
             )}
           </header>
           <div className="meeting-body">

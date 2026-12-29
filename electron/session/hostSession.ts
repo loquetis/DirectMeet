@@ -34,7 +34,11 @@ export class HostSession {
   network: HostNetworkInfo | null = null;
   private mapper: PortMapper | null = null;
 
-  async start(displayName: string, preferredPort = DEFAULT_SIGNALING_PORT): Promise<HostStartResult> {
+  async start(
+    displayName: string,
+    preferredPort = DEFAULT_SIGNALING_PORT,
+    usePublicServers = false,
+  ): Promise<HostStartResult> {
     await this.stop();
 
     const certificate = generateSessionCertificate();
@@ -85,22 +89,28 @@ export class HostSession {
       upnp: pendingUpnp,
     };
 
-    void detectPublicIp().then((publicResult) => {
-      if (!this.network || !publicResult.ip) return;
-      this.network = {
-        ...this.network,
-        publicIp: publicResult.ip,
-        publicIpProvider: publicResult.provider,
-        publicInvite: buildInviteUri({
-          host: publicResult.ip,
-          port: boundPort,
-          roomCode,
-          fingerprint,
-        }),
-      };
-    });
+    if (usePublicServers) void this.lookupPublicIp();
 
     return { hostToken, certificate, network: this.network };
+  }
+
+  async lookupPublicIp(): Promise<HostNetworkInfo | null> {
+    const network = this.network;
+    if (!network) return null;
+    const publicResult = await detectPublicIp();
+    if (!this.network || !publicResult.ip) return this.network;
+    this.network = {
+      ...this.network,
+      publicIp: publicResult.ip,
+      publicIpProvider: publicResult.provider,
+      publicInvite: buildInviteUri({
+        host: publicResult.ip,
+        port: this.network.port,
+        roomCode: this.network.roomCode,
+        fingerprint: this.network.fingerprint,
+      }),
+    };
+    return this.network;
   }
 
   async mapPorts(port: number): Promise<UpnpResult> {

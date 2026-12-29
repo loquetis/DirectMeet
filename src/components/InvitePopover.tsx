@@ -1,14 +1,41 @@
 import type { HostNetworkDto } from '../../shared/ipc';
 import { formatFingerprint } from '../../shared/fingerprint';
+import { buildInviteUri } from '../../shared/invite';
 
 interface InvitePopoverProps {
   network: HostNetworkDto;
+  usePublicServers: boolean;
+  manualPublicHost: string;
+  onManualPublicHost: (value: string) => void;
+  onTogglePublicServers: (value: boolean) => void;
   onCopy: (text: string) => void;
   onClose: () => void;
 }
 
-export function InvitePopover({ network, onCopy, onClose }: InvitePopoverProps) {
+export function InvitePopover({
+  network,
+  usePublicServers,
+  manualPublicHost,
+  onManualPublicHost,
+  onTogglePublicServers,
+  onCopy,
+  onClose,
+}: InvitePopoverProps) {
   const upnpClass = network.upnp.status === 'mapped' ? 'ok' : network.upnp.status === 'pending' ? 'warn' : 'danger';
+  const manualHost = manualPublicHost.trim();
+  let manualInvite: string | null = null;
+  if (manualHost) {
+    try {
+      manualInvite = buildInviteUri({
+        host: manualHost,
+        port: network.port,
+        roomCode: network.roomCode,
+        fingerprint: network.fingerprint,
+      });
+    } catch {
+      manualInvite = null;
+    }
+  }
 
   return (
     <div className="popover">
@@ -22,6 +49,10 @@ export function InvitePopover({ network, onCopy, onClose }: InvitePopoverProps) 
         Room {network.roomCode} · Port {network.port}
       </div>
       <div className="muted invite-fingerprint">Fingerprint {formatFingerprint(network.fingerprint)}</div>
+      <label className="field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <input type="checkbox" checked={usePublicServers} onChange={(event) => onTogglePublicServers(event.target.checked)} />
+        Use public servers to find my public IP (STUN + IP lookup)
+      </label>
       <div className={`badge ${upnpClass}`} style={{ marginBottom: 12 }}>
         Port mapping: {network.upnp.status} · TCP {network.port} for signaling
       </div>
@@ -37,8 +68,24 @@ export function InvitePopover({ network, onCopy, onClose }: InvitePopoverProps) 
           </div>
         </>
       )}
-      {!network.publicInvite && (
-        <div className="info-banner">Public IP could not be detected. Share a LAN invite or enter the IP manually.</div>
+      <div className="field">
+        <label>Public IP / hostname</label>
+        <input
+          value={manualPublicHost}
+          onChange={(event) => onManualPublicHost(event.target.value)}
+          placeholder="203.0.113.10 or meet.example.com"
+        />
+        <p className="muted">
+          Internet guests need your public IP and port forwarding of TCP {network.port}, or turn on public servers.
+        </p>
+      </div>
+      {manualInvite && (
+        <div className="invite-line">
+          <code>{manualInvite}</code>
+          <button className="btn" onClick={() => onCopy(manualInvite!)}>
+            Copy
+          </button>
+        </div>
       )}
       {network.lanInvites.map((invite, index) => (
         <div key={invite}>

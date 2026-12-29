@@ -52,13 +52,14 @@ export type MainToRendererEvent =
 
 export interface DirectMeetApi {
   platform: string;
-  hostStart: (displayName: string) => Promise<HostStartDto>;
+  hostStart: (displayName: string, usePublicServers?: boolean) => Promise<HostStartDto>;
   hostStop: () => Promise<void>;
   joinConnect: (request: JoinRequestDto) => Promise<void>;
   send: (message: ClientMessage) => Promise<void>;
   disconnect: () => Promise<void>;
   getDesktopSources: () => Promise<DesktopSourceDto[]>;
   getNetworkInfo: () => Promise<HostNetworkDto | null>;
+  lookupPublicIp: () => Promise<HostNetworkDto | null>;
   copyText: (text: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   fileTempCreate: (fileId: string) => Promise<void>;

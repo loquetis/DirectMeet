@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Public STUN and public IP lookup are off by default and can be turned on with one setting.
+- When the setting is on, DirectMeet uses the same Google STUN servers and automatic public IP invite as 1.0.2.
+- When the setting is off, invites use the LAN IP, and the host can type a public IP or hostname.
+
 ## 1.0.2
 
 - Validate every signaling message and keep the host running when a client sends malformed data.
