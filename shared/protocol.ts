@@ -53,9 +53,15 @@ export type ClientMessage =
   | { type: 'lock-room'; locked: boolean }
   | { type: 'signal'; to: string; data: SignalData }
   | { type: 'chat'; text: string }
-  | { type: 'file-start'; file: ChatFileInfo }
-  | { type: 'file-chunk'; fileId: string; index: number; data: string }
-  | { type: 'file-end'; fileId: string }
+  | { type: 'file-offer'; file: ChatFileInfo }
+  | { type: 'file-accept'; fileId: string; to: string; offset: number }
+  | { type: 'file-decline'; fileId: string; to: string }
+  | { type: 'file-cancel'; fileId: string; to?: string }
+  | { type: 'file-resume'; fileId: string; to: string; offset: number }
+  | { type: 'file-relay-chunk'; fileId: string; to: string; index: number; data: string }
+  | { type: 'file-relay-ack'; fileId: string; to: string; index: number }
+  | { type: 'file-complete'; fileId: string; to: string; sha256: string }
+  | { type: 'file-fail'; fileId: string; to?: string; reason: string }
   | { type: 'media-state'; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
   | { type: 'leave' };
 
@@ -77,9 +83,15 @@ export type ServerMessage =
   | { type: 'room-lock'; locked: boolean }
   | { type: 'signal'; from: string; data: SignalData }
   | { type: 'chat'; message: ChatPayload }
-  | { type: 'file-start'; from: string; displayName: string; file: ChatFileInfo }
-  | { type: 'file-chunk'; from: string; fileId: string; index: number; data: string }
-  | { type: 'file-end'; from: string; displayName: string; file: ChatFileInfo; ts: number }
+  | { type: 'file-offer'; from: string; displayName: string; file: ChatFileInfo; ts: number }
+  | { type: 'file-accept'; from: string; fileId: string; offset: number }
+  | { type: 'file-decline'; from: string; fileId: string }
+  | { type: 'file-cancel'; from: string; fileId: string }
+  | { type: 'file-resume'; from: string; fileId: string; offset: number }
+  | { type: 'file-relay-chunk'; from: string; fileId: string; index: number; data: string }
+  | { type: 'file-relay-ack'; from: string; fileId: string; index: number }
+  | { type: 'file-complete'; from: string; fileId: string; sha256: string }
+  | { type: 'file-fail'; from: string; fileId: string; reason: string }
   | { type: 'media-state'; participantId: string; audioEnabled: boolean; videoEnabled: boolean; screenSharing: boolean }
   | { type: 'host-ended'; reason: string }
   | { type: 'error'; code: string; message: string };

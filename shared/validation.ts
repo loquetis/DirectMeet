@@ -1,10 +1,5 @@
-import {
-  CHAT_FILE_CHUNK_BYTES,
-  MAX_CHAT_FILE_BYTES,
-  MAX_CHAT_FILE_NAME_LENGTH,
-  MAX_CHAT_LENGTH,
-  MAX_DISPLAY_NAME_LENGTH,
-} from './constants';
+import { CHAT_FILE_CHUNK_BYTES, CHAT_FILE_RELAY_CHUNK_BYTES, MAX_CHAT_FILE_NAME_LENGTH, MAX_CHAT_LENGTH, MAX_DISPLAY_NAME_LENGTH } from './constants';
+import { chunkCountForSize } from './fileTransfer';
 import type { ChatFileInfo } from './protocol';
 import { isValidRoomCode, normalizeRoomCode } from './invite';
 
@@ -34,11 +29,7 @@ export function sanitizeFileName(name: string): string {
 }
 
 export function isValidChatFileSize(size: number): boolean {
-  return Number.isInteger(size) && size > 0 && size <= MAX_CHAT_FILE_BYTES;
-}
-
-export function chunkCountForSize(size: number): number {
-  return Math.ceil(size / CHAT_FILE_CHUNK_BYTES);
+  return Number.isSafeInteger(size) && size > 0;
 }
 
 export function isValidChatFileInfo(file: ChatFileInfo): boolean {
@@ -47,21 +38,28 @@ export function isValidChatFileInfo(file: ChatFileInfo): boolean {
   if (sanitizeFileName(file.name) !== file.name) return false;
   if (!isValidChatFileSize(file.size)) return false;
   if (typeof file.mime !== 'string' || file.mime.length > 120) return false;
-  if (!Number.isInteger(file.chunkCount) || file.chunkCount !== chunkCountForSize(file.size)) return false;
+  if (!Number.isSafeInteger(file.chunkCount) || file.chunkCount !== chunkCountForSize(file.size, CHAT_FILE_CHUNK_BYTES)) {
+    return false;
+  }
   return true;
 }
 
-export function isValidChatFileChunk(index: number, data: string, chunkCount: number): boolean {
-  if (!Number.isInteger(index) || index < 0 || index >= chunkCount) return false;
+export function isValidRelayChunk(index: number, data: string, chunkCount: number): boolean {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= chunkCount) return false;
   if (typeof data !== 'string' || data.length === 0) return false;
-  if (data.length > Math.ceil(CHAT_FILE_CHUNK_BYTES * 1.5) + 8) return false;
+  if (data.length > Math.ceil(CHAT_FILE_RELAY_CHUNK_BYTES * 1.5) + 16) return false;
   return /^[A-Za-z0-9+/]+={0,2}$/.test(data);
 }
 
 export function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(size / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function isSha256Hex(value: string): boolean {
+  return /^[a-f0-9]{64}$/.test(value);
 }
 
 export function assertRoomCode(code: string): string {

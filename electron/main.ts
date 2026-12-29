@@ -17,12 +17,14 @@ import type { ClientMessage, ServerMessage } from '../shared/protocol';
 import { isValidFingerprint } from '../shared/fingerprint';
 import { isValidHost, isValidPort, isValidRoomCode, normalizeRoomCode } from '../shared/invite';
 import { isValidDisplayName, sanitizeDisplayName } from '../shared/validation';
+import { FileStore } from './files/fileStore';
 import { connectPinnedWebSocket } from './network/tlsClient';
 import { HostSession } from './session/hostSession';
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 let mainWindow: BrowserWindow | null = null;
 const hostSession = new HostSession();
+const fileStore = new FileStore();
 let signalingSocket: WebSocket | null = null;
 let pendingProtocolInvite: string | null = null;
 
@@ -263,6 +265,23 @@ function registerIpc(): void {
       await shell.openExternal(url);
     }
   });
+
+  ipcMain.handle('file:temp-create', async (_event, fileId: string) => {
+    await fileStore.createTemp(String(fileId ?? ''));
+  });
+  ipcMain.handle('file:temp-write', async (_event, fileId: string, chunk: Uint8Array) => {
+    return fileStore.appendTemp(String(fileId ?? ''), chunk);
+  });
+  ipcMain.handle('file:temp-finish', async (_event, fileId: string) => {
+    const finished = await fileStore.finishTemp(String(fileId ?? ''));
+    return { sha256: finished.sha256, size: finished.size };
+  });
+  ipcMain.handle('file:temp-delete', async (_event, fileId: string) => {
+    await fileStore.deleteTemp(String(fileId ?? ''));
+  });
+  ipcMain.handle('file:save', async (_event, fileId: string, fileName: string) => {
+    return fileStore.saveTemp(String(fileId ?? ''), String(fileName ?? 'shared-file'));
+  });
 }
 
 function configurePermissions(): void {
@@ -336,6 +355,7 @@ if (!gotLock) {
   app.on('window-all-closed', () => {
     void closeSignaling('Application closed');
     void hostSession.stop();
+    void fileStore.cleanupAll();
     if (process.platform !== 'darwin') {
       app.quit();
     }

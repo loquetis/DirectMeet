@@ -1,6 +1,7 @@
-import { CHAT_FILE_CHUNK_BYTES, MAX_CHAT_FILE_BYTES } from '../../shared/constants';
+import { CHAT_FILE_CHUNK_BYTES, CHAT_FILE_RELAY_CHUNK_BYTES } from '../../shared/constants';
+import { chunkCountForSize } from '../../shared/fileTransfer';
 import type { ChatFileInfo } from '../../shared/protocol';
-import { chunkCountForSize, sanitizeFileName } from '../../shared/validation';
+import { sanitizeFileName } from '../../shared/validation';
 
 export function createFileId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
@@ -10,58 +11,38 @@ export function createFileId(): string {
 }
 
 export function describeLocalFile(file: File): ChatFileInfo {
-  if (file.size <= 0 || file.size > MAX_CHAT_FILE_BYTES) {
-    throw new Error(`Files must be between 1 byte and ${Math.round(MAX_CHAT_FILE_BYTES / (1024 * 1024))} MB.`);
+  if (!Number.isSafeInteger(file.size) || file.size <= 0) {
+    throw new Error('Choose a file that is larger than 0 bytes.');
   }
   return {
     id: createFileId(),
     name: sanitizeFileName(file.name),
     size: file.size,
     mime: file.type || 'application/octet-stream',
-    chunkCount: chunkCountForSize(file.size),
+    chunkCount: chunkCountForSize(file.size, CHAT_FILE_CHUNK_BYTES),
   };
 }
 
-export async function readFileChunk(file: File, index: number): Promise<string> {
-  const start = index * CHAT_FILE_CHUNK_BYTES;
-  const blob = file.slice(start, start + CHAT_FILE_CHUNK_BYTES);
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+export async function readBlobChunk(file: Blob, index: number, chunkBytes = CHAT_FILE_CHUNK_BYTES): Promise<Uint8Array> {
+  const start = index * chunkBytes;
+  const buffer = await file.slice(start, start + chunkBytes).arrayBuffer();
+  return new Uint8Array(buffer);
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
-  for (const value of bytes) {
-    binary += String.fromCharCode(value);
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
   }
   return btoa(binary);
 }
 
-export function decodeChunk(data: string): Uint8Array {
+export function base64ToBytes(data: string): Uint8Array {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
-export function assembleFile(chunks: Map<number, Uint8Array>, chunkCount: number, mime: string): Blob {
-  const parts: Uint8Array[] = [];
-  for (let index = 0; index < chunkCount; index += 1) {
-    const chunk = chunks.get(index);
-    if (!chunk) {
-      throw new Error('The shared file is missing one or more chunks.');
-    }
-    parts.push(chunk);
-  }
-  return new Blob(parts as BlobPart[], { type: mime || 'application/octet-stream' });
-}
-
-export function downloadBlob(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+export { CHAT_FILE_CHUNK_BYTES, CHAT_FILE_RELAY_CHUNK_BYTES };

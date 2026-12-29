@@ -1,6 +1,6 @@
 # DirectMeet
 
-DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet cloud server, account system, or hosted signaling service.
+DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.1**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet cloud server, account system, or hosted signaling service.
 
 ## Features
 
@@ -8,7 +8,7 @@ DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and 
 - Full-mesh WebRTC audio, video, and screen sharing for 1:1 and small group calls
 - Local camera background blur (off, light, strong) with no cloud processing
 - Waiting room with host Allow / Deny, Kick, and Lock Room
-- In-meeting chat with unread badge and file sharing
+- In-meeting chat with unread badge and streamed file sharing of any size
 - IP-based invites, LAN invites, and manual IP / port / room code / fingerprint fields
 - Session self-signed TLS certificate with SHA-256 fingerprint pinning over WSS
 - Public IP detection with provider fallbacks
@@ -98,9 +98,9 @@ The Vitest suite covers:
 - Invite URI generation and parsing
 - Self-signed certificate generation and fingerprint pinning
 - Public IP detection fallbacks with mocked providers
-- Embedded TLS/WSS signaling: start/stop, room codes, lobby allow/deny, kick, lock, SDP/ICE relay, chat, and chunked file sharing
+- Embedded TLS/WSS signaling: start/stop, room codes, lobby allow/deny, kick, lock, SDP/ICE relay, chat, and file-offer relay
 - Invite parsing, including legacy `directmeet://` links
-- WebRTC join negotiation helpers, background-blur levels, and chat file validation
+- WebRTC join negotiation helpers, background-blur levels, streamed file chunking, backpressure, resume/cancel, and SHA-256 integrity
 
 ```bash
 npm test

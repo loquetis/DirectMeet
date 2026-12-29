@@ -13,6 +13,11 @@ const api: DirectMeetApi = {
   getNetworkInfo: () => ipcRenderer.invoke('host:network'),
   copyText: (text: string) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  fileTempCreate: (fileId: string) => ipcRenderer.invoke('file:temp-create', fileId),
+  fileTempWrite: (fileId: string, chunk: Uint8Array) => ipcRenderer.invoke('file:temp-write', fileId, chunk),
+  fileTempFinish: (fileId: string) => ipcRenderer.invoke('file:temp-finish', fileId),
+  fileTempDelete: (fileId: string) => ipcRenderer.invoke('file:temp-delete', fileId),
+  fileSave: (fileId: string, fileName: string) => ipcRenderer.invoke('file:save', fileId, fileName),
   onEvent: (listener: (event: MainToRendererEvent) => void) => {
     const wrapped = (_event: Electron.IpcRendererEvent, payload: MainToRendererEvent) => {
       listener(payload);
