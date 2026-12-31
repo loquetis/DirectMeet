@@ -33,6 +33,7 @@ export class HostSession {
   roomCode: string | null = null;
   network: HostNetworkInfo | null = null;
   private mapper: PortMapper | null = null;
+  private mapGeneration = 0;
 
   async start(
     displayName: string,
@@ -69,7 +70,10 @@ export class HostSession {
       mappedTcp: false,
       mappedUdp: false,
       port: boundPort,
-      message: 'Attempting UPnP/NAT-PMP port mapping…',
+      method: null,
+      externalIp: null,
+      gateway: null,
+      message: 'Attempting UPnP IGD, NAT-PMP, and PCP port mapping…',
     };
 
     this.server = server;
@@ -114,7 +118,23 @@ export class HostSession {
   }
 
   async mapPorts(port: number): Promise<UpnpResult> {
+    const generation = ++this.mapGeneration;
     const { result, mapper } = await attemptPortMapping(port);
+    if (generation !== this.mapGeneration) {
+      if (mapper) {
+        try {
+          await mapper.unmapTcp(port);
+        } catch {
+          // The meeting already stopped; cleanup is best-effort.
+        }
+        try {
+          await mapper.destroy();
+        } catch {
+          // Ignore destroy failures after a cancelled mapping attempt.
+        }
+      }
+      return result;
+    }
     this.mapper = mapper;
     if (this.network) {
       this.network = { ...this.network, upnp: result };
@@ -123,6 +143,7 @@ export class HostSession {
   }
 
   async stop(): Promise<void> {
+    this.mapGeneration += 1;
     if (this.mapper && this.network) {
       try {
         await this.mapper.unmapTcp(this.network.port);

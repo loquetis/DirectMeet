@@ -1,5 +1,5 @@
 export const APP_NAME = 'DirectMeet';
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.0.4';
 export const WS_MAX_PAYLOAD_PREJOIN_BYTES = 8 * 1024;
 // Relay chunks are 64 KiB of file bytes, about 88 KiB after base64, plus JSON framing.
 // 256 KiB leaves room for that frame without accepting multi-megabyte messages.

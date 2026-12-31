@@ -14,6 +14,9 @@ export interface UpnpStatusDto {
   mappedUdp: boolean;
   port: number;
   message: string;
+  method: 'upnp' | 'nat-pmp' | 'pcp' | null;
+  externalIp: string | null;
+  gateway: string | null;
 }
 
 export interface HostNetworkDto {
