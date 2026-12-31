@@ -1,6 +1,6 @@
 # DirectMeet
 
-DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.3**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet server, account system, or hosted signaling service.
+DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and chat on **Windows** and **macOS**. Current version: **1.0.4**. One person hosts the meeting from the app itself. Everyone else joins that host directly. There is no DirectMeet server, account system, or hosted signaling service.
 
 ## Features
 
@@ -12,7 +12,7 @@ DirectMeet is a self-hosted desktop app for video meetings, screen sharing, and 
 - IP-based invites, LAN invites, and manual IP / port / room code / fingerprint fields
 - Session self-signed TLS certificate with SHA-256 fingerprint pinning over WSS
 - Public IP detection with provider fallbacks
-- Optional UPnP / NAT-PMP port mapping, with a clear status if you must forward ports yourself
+- Optional automatic port mapping with UPnP IGD, NAT-PMP, and PCP, plus a clear status if you must forward ports yourself
 
 ## Requirements
 
@@ -66,7 +66,7 @@ On first share, macOS may ask you to enable DirectMeet under **System Settings â
 ## How a meeting works
 
 1. The host starts DirectMeet and chooses **Host Meeting**.
-2. The app generates a session TLS certificate, starts an embedded WSS signaling / lobby / chat server, detects LAN and public IPs, and tries UPnP/NAT-PMP.
+2. The app generates a session TLS certificate, starts an embedded WSS signaling / lobby / chat server, detects LAN IPs, and tries automatic router port mapping. Public IP lookup runs only if you turn on public servers.
 3. The host copies an invite such as:
 
    `directmeet://203.0.113.10:47821/AB2CD3?fp=<sha256-fingerprint>`
@@ -86,14 +86,25 @@ When the setting is on, DirectMeet behaves like 1.0.2: it uses Google STUN (`stu
 
 Same-LAN meetings usually work with the LAN invite and no router changes.
 
+When you host a meeting, DirectMeet tries to open the signaling port on the LAN router without blocking startup:
+
+1. It reads the real default gateway from the operating system routing table (Windows, macOS, or Linux). It does not assume the gateway is `x.x.x.1`.
+2. It looks for a UPnP Internet Gateway Device with SSDP, then requests `AddPortMapping` for the signaling TCP port and asks the router for its external IP.
+3. If UPnP is unavailable, it tries NAT-PMP and then PCP on UDP 5351 at the detected gateway.
+4. Successful mappings are refreshed while the meeting is open and removed when you stop hosting or quit the app.
+
+The invite popover shows which method succeeded, or a failure with instructions to forward the port yourself. Router-reported external IP is shown in that status. Public STUN and public IP lookup stay off unless you enable **Use public servers to find my public IP**.
+
 For guests on another network:
 
-1. Prefer automatic mapping. The invite popover shows UPnP status.
-2. If mapping fails, forward these ports on the host's router to the host computer:
+1. Prefer automatic mapping. Confirm the invite popover says the port is mapped, and note the method (UPnP IGD, NAT-PMP, or PCP).
+2. If mapping fails, enable UPnP on the router or forward this port on the host's router to the host computer:
    - **TCP 47821** (or the port shown in the app) for encrypted signaling, lobby, chat, and file-transfer fallback
    - WebRTC audio, video, and screen share use dynamic UDP ports negotiated by ICE. Forwarding UDP 47821 is not required.
-3. Share the **public IP invite**. If public IP detection fails, guests can enter the public IP manually.
+3. Share the **public IP invite**. If public IP detection is off or fails, type the public IP or hostname, or use the router external IP shown after a successful mapping.
 4. Allow DirectMeet through the host firewall.
+
+To test on a real router: host a meeting, open the invite popover, and confirm the mapping status. From a phone on cellular data, join with the public IP invite. If the popover reports failure, forward TCP 47821 to the host LAN IP and try again.
 
 If both sides are behind strict symmetric NAT, a direct WebRTC path may still fail. DirectMeet does not run a TURN relay. On a very restrictive network, configure an optional TURN server URL, username, and credential in the app settings.
 
@@ -104,6 +115,8 @@ The Vitest suite covers:
 - Invite URI generation and parsing
 - Self-signed certificate generation and fingerprint pinning
 - Public IP detection fallbacks with mocked providers
+- Default gateway detection from mocked routing tables
+- UPnP IGD, NAT-PMP, and PCP mapping with mocked routers and fallbacks
 - Embedded TLS/WSS signaling: start/stop, room codes, lobby allow/deny, kick, lock, SDP/ICE relay, chat, and file-offer relay
 - Invite parsing, including legacy `directmeet://` links
 - WebRTC join negotiation helpers, background-blur levels, streamed file chunking, backpressure, resume/cancel, and SHA-256 integrity

@@ -22,6 +22,14 @@ export function InvitePopover({
   onClose,
 }: InvitePopoverProps) {
   const upnpClass = network.upnp.status === 'mapped' ? 'ok' : network.upnp.status === 'pending' ? 'warn' : 'danger';
+  const methodLabel =
+    network.upnp.method === 'upnp'
+      ? 'UPnP IGD'
+      : network.upnp.method === 'nat-pmp'
+        ? 'NAT-PMP'
+        : network.upnp.method === 'pcp'
+          ? 'PCP'
+          : null;
   const manualHost = manualPublicHost.trim();
   let manualInvite: string | null = null;
   if (manualHost) {
@@ -54,9 +62,16 @@ export function InvitePopover({
         Use public servers to find my public IP (STUN + IP lookup)
       </label>
       <div className={`badge ${upnpClass}`} style={{ marginBottom: 12 }}>
-        Port mapping: {network.upnp.status} · TCP {network.port} for signaling
+        Port mapping: {network.upnp.status}
+        {methodLabel ? ` via ${methodLabel}` : ''} · TCP {network.port} for signaling
       </div>
       <p className="muted">{network.upnp.message}</p>
+      {network.upnp.status === 'failed' && (
+        <p className="muted">
+          Manual setup: on the host router, forward TCP {network.port} to {network.primaryLanIp ?? 'this computer'}.
+          Internet guests then use the public IP invite. Allow DirectMeet through the host firewall.
+        </p>
+      )}
       {network.publicInvite && (
         <>
           <label>Public IP invite ({network.publicIp})</label>

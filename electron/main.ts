@@ -27,6 +27,7 @@ const hostSession = new HostSession();
 const fileStore = new FileStore();
 let signalingSocket: WebSocket | null = null;
 let pendingProtocolInvite: string | null = null;
+let shutdownStarted = false;
 const clientSessionId = `sess-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 
 function emit(event: MainToRendererEvent): void {
@@ -393,17 +394,34 @@ if (!gotLock) {
     });
   });
 
+  const shutdownApp = async (reason: string) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    await closeSignaling(reason);
+    await Promise.race([
+      hostSession.stop(),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 2500);
+      }),
+    ]);
+    await fileStore.cleanupAll();
+  };
+
   app.on('window-all-closed', () => {
-    void closeSignaling('Application closed');
-    void hostSession.stop();
-    void fileStore.cleanupAll();
-    if (process.platform !== 'darwin') {
-      app.quit();
-    }
+    void shutdownApp('Application closed').finally(() => {
+      if (process.platform !== 'darwin') {
+        app.quit();
+      } else {
+        shutdownStarted = false;
+      }
+    });
   });
 
-  app.on('before-quit', () => {
-    void closeSignaling('Application closed');
-    void hostSession.stop();
+  app.on('before-quit', (event) => {
+    if (shutdownStarted) return;
+    event.preventDefault();
+    void shutdownApp('Application closed').finally(() => {
+      app.quit();
+    });
   });
 }

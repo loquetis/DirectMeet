@@ -9,7 +9,7 @@ const shared = {
   platform: 'node',
   target: 'node20',
   sourcemap: true,
-  external: ['electron', 'nat-api', 'selfsigned', 'ws'],
+  external: ['electron', 'selfsigned', 'ws'],
   logLevel: 'info',
 };
 

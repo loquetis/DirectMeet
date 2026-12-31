@@ -10,8 +10,6 @@ files:
   - build/icon.png
   - package.json
 asar: true
-asarUnpack:
-  - node_modules/nat-api/**
 protocols:
   - name: DirectMeet
     schemes:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- Implement real UPnP IGD port mapping (SSDP discovery, AddPortMapping, DeletePortMapping, and GetExternalIPAddress) so internet guests can join through a typical home router.
+- Fall back to NAT-PMP and PCP when UPnP is unavailable.
+- Detect the default gateway from the OS routing table instead of assuming the LAN address ends in `.1`.
+- Refresh mapping leases while hosting, remove mappings on quit, and show the successful method or manual TCP forward instructions in the invite popover.
+- Keep public STUN and public IP lookup off by default.
+
 ## 1.0.3
 
 - Public STUN and public IP lookup are off by default and can be turned on with one setting.
